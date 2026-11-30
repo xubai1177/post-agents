@@ -1,0 +1,21 @@
+const { test, after } = require('node:test')
+const assert = require('node:assert/strict')
+const { mkdtempSync, rmSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const { join } = require('node:path')
+const { buildSync } = require('esbuild')
+const dir = mkdtempSync(join(tmpdir(), 'canvas-subtitles-'))
+buildSync({ entryPoints: ['src/renderer/src/features/canvas-subtitles.ts'], bundle: true, platform: 'node', format: 'cjs', outfile: join(dir, 'test.cjs'), logLevel: 'silent' })
+const { drawCaption } = require(join(dir, 'test.cjs'))
+after(() => rmSync(dir, { recursive: true, force: true }))
+
+test('字幕绘制使用工程颜色、透明度、大小和距底部设置', () => {
+  const calls = [], ctx = { save() {}, restore() {}, beginPath() {}, measureText: text => ({ width: text.length * 10 }), roundRect: (...args) => calls.push(['rect', ...args]), fill() { calls.push(['background', this.fillStyle, this.globalAlpha]) }, fillText(text, x, y) { calls.push(['text', text, x, y, this.fillStyle, this.font]) } }
+  drawCaption({ width: 1000, height: 500, getContext: () => ctx }, '示例', { enabled: true, fontSize: 4, color: '#112233', backgroundColor: '#445566', backgroundOpacity: 35, bottom: 10 })
+  assert.deepEqual(calls.find(call => call[0] === 'background'), ['background', '#445566', .35])
+  const text = calls.find(call => call[0] === 'text')
+  assert.equal(text[4], '#112233')
+  assert.equal(text[5], '600 40px sans-serif')
+  const rect = calls.find(call => call[0] === 'rect')
+  assert.equal(rect[2] + rect[4], 450)
+})

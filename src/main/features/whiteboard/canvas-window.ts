@@ -16,6 +16,7 @@ export async function openCanvasWindow(root: string): Promise<void> {
   const window = new BrowserWindow({
     width: 1380, height: 860, minWidth: 800, minHeight: 600, show: false,
     title: '白板画布 · 灵稿 AI', backgroundColor: '#f5f6f9',
+    icon: join(app.getAppPath(), 'src/renderer/public/canvas-icon.png'),
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const } : {}),
     webPreferences: { preload: join(__dirname, '../preload/canvas.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   })

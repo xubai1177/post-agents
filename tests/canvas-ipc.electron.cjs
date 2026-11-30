@@ -29,6 +29,8 @@ app.whenReady().then(async () => {
     assert.equal(frame.ok, false)
     const invalid = await invoke(`window.canvasApi.generateVoice(${JSON.stringify(saved.value.id)}, 'bad-revision', ${JSON.stringify(data.panels[0].id)})`)
     assert.equal(invalid.ok, false)
+    const invalidCaption = await invoke(`window.canvasApi.updateCaptionTimes(${JSON.stringify(saved.value.id)}, 'bad-revision', ${JSON.stringify(data.panels[0].id)}, [], [])`)
+    assert.equal(invalidCaption.ok, false)
     window.destroy(); console.log('画布窗口 preload、IPC 和工作区工程读写通过。'); app.exit(0)
   } catch (error) { console.error(error); app.exit(1) }
 })

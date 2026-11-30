@@ -6,6 +6,7 @@ directories:
 files:
   - out/**
   - src/renderer/public/icon.png
+  - src/renderer/public/canvas-icon.png
   - package.json
   - '!**/.env*'
 asar: true

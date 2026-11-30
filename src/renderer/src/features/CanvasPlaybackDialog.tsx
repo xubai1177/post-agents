@@ -3,21 +3,12 @@ import { Button } from '../components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog'
 import { playbackPage, type CanvasPlaybackMedia } from '../../../shared/canvas-playback'
 import type { CanvasProjectData } from '../../../shared/canvas-project'
+import { drawCaption } from './canvas-subtitles'
 
 type Props = { open: boolean; onOpenChange: (open: boolean) => void; projectId: string; revision: string; data: CanvasProjectData; dirty: boolean; scope: 'current' | 'all'; autoExport: boolean; images: Map<string, HTMLImageElement>; paint: (canvas: HTMLCanvasElement, panel: CanvasProjectData['panels'][number], time: number) => void; onBusy: (busy: boolean) => void }
-function drawCaption(canvas: HTMLCanvasElement, text: string): void {
-  const ctx = canvas.getContext('2d'); if (!ctx || !text) return
-  const size = Math.round(canvas.width * .033), lineHeight = size * 1.35, maxWidth = canvas.width * .88
-  ctx.save(); ctx.font = `600 ${size}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
-  const lines: string[] = []; let line = ''
-  for (const char of text) { const next = line + char; if (line && ctx.measureText(next).width > maxWidth) { lines.push(line); line = char } else line = next }
-  if (line) lines.push(line)
-  const width = Math.min(canvas.width * .94, Math.max(...lines.map(item => ctx.measureText(item).width)) + size * 1.2), height = lines.length * lineHeight + size * .6, bottom = canvas.height * .95
-  ctx.fillStyle = 'rgba(0,0,0,.72)'; ctx.beginPath(); ctx.roundRect((canvas.width-width)/2, bottom-height, width, height, size*.3); ctx.fill(); ctx.fillStyle = '#fff'
-  lines.forEach((value, index) => ctx.fillText(value, canvas.width/2, bottom-height+size*.3+lineHeight*(index+.5))); ctx.restore()
-}
 export function CanvasPlaybackDialog({ open, onOpenChange, projectId, revision, data, dirty, scope, autoExport, images, paint, onBusy }: Props) {
-  const [subtitles, setSubtitles] = useState(true), [media, setMedia] = useState<CanvasPlaybackMedia | null>(null), [error, setError] = useState(''), [loading, setLoading] = useState(false)
+  const subtitles = data.subtitles.enabled
+  const [media, setMedia] = useState<CanvasPlaybackMedia | null>(null), [error, setError] = useState(''), [loading, setLoading] = useState(false)
   const [time, setTime] = useState(0), [playing, setPlaying] = useState(false), [exporting, setExporting] = useState(false), [finishing, setFinishing] = useState(false), [progress, setProgress] = useState(''), [saved, setSaved] = useState('')
   const canvas = useRef<HTMLCanvasElement>(null), audio = useRef<HTMLAudioElement | null>(null), currentAudio = useRef(''), clock = useRef<number | null>(null), cancel = useRef(false), job = useRef<string | null>(null), fetchId = useRef(0), autoStarted = useRef(false)
   const snapshot = useRef(data), active = useRef(data.activePanel), startScope = useRef(scope)
@@ -37,7 +28,7 @@ export function CanvasPlaybackDialog({ open, onOpenChange, projectId, revision, 
     const width = panel.ratio === 'vertical' ? 720 : 1280, height = panel.ratio === 'vertical' ? 1280 : 720
     if (target.width !== width || target.height !== height) { target.width = width; target.height = height }
     const local = Math.max(0, at - entry.start); paint(target, panel, local)
-    if (withCaptions) { const caption = playback.media.find(item => item.panelId === panel.id)?.captions.find(item => local >= item.start && local < item.start + item.duration); if (caption) drawCaption(target, caption.text) }
+    if (withCaptions) { const caption = playback.media.find(item => item.panelId === panel.id)?.captions.find(item => local >= item.start && local < item.start + item.duration); if (caption) drawCaption(target, caption.text, source.subtitles) }
   }, [paint])
   useEffect(() => { if (canvas.current && media) renderFrame(canvas.current, snapshot.current, media, time, subtitles) }, [media, time, subtitles, renderFrame])
   useEffect(() => {
@@ -85,7 +76,7 @@ export function CanvasPlaybackDialog({ open, onOpenChange, projectId, revision, 
     {error && <p role="alert" className="wb-playback-error">{error}</p>}{loading && <p role="status">正在准备预览…</p>}
     <div className="wb-playback-stage"><canvas ref={canvas} aria-label="视频预览画面"/></div>
     <div className="wb-playback-controls"><Button disabled={!media || loading || exporting || !media.schedule.duration} onClick={() => { if (playing) setPlaying(false); else { if (time >= media!.schedule.duration) setTime(0); setPlaying(true) } }}>{playing ? '暂停' : '播放'}</Button><Button variant="outline" disabled={!media || exporting} onClick={() => { setTime(0); setPlaying(true) }}>重播</Button><input type="range" aria-label="预览进度" min={0} max={media?.schedule.duration || 1} step="0.05" value={time} disabled={!media || exporting} onChange={event => { setPlaying(false); setTime(Number(event.target.value)); currentAudio.current = ''; audio.current?.pause() }}/><span>{time.toFixed(1)} / {(media?.schedule.duration ?? 0).toFixed(1)} 秒</span></div>
-    <div className="wb-playback-options"><span>{currentIndex >= 0 ? `画布 ${currentIndex + 1} / ${snapshot.current.panels.length}` : '—'}</span><label><input type="checkbox" checked={subtitles} disabled={exporting} onChange={event => { setPlaying(false); setSubtitles(event.target.checked) }}/> 显示字幕</label>{scope === 'all' && <Button variant="outline" disabled={!media || loading || exporting} onClick={() => void exportMovie()}>导出 MP4</Button>}{exporting && <Button variant="outline" disabled={finishing} onClick={() => { cancel.current = true; setProgress('正在取消…') }}>取消导出</Button>}</div>
+    <div className="wb-playback-options"><span>{currentIndex >= 0 ? `画布 ${currentIndex + 1} / ${snapshot.current.panels.length}` : '—'}</span><span>{subtitles ? '字幕已开启' : '字幕已关闭'}</span>{scope === 'all' && <Button variant="outline" disabled={!media || loading || exporting} onClick={() => void exportMovie()}>导出 MP4</Button>}{exporting && <Button variant="outline" disabled={finishing} onClick={() => { cancel.current = true; setProgress('正在取消…') }}>取消导出</Button>}</div>
     {progress && <p role="status">{progress}</p>}{saved && <div className="wb-playback-result"><span>已保存：{saved}</span><Button size="sm" variant="outline" onClick={() => void window.canvasApi.movieReveal()}>打开文件位置</Button></div>}
   </DialogContent></Dialog>
 }

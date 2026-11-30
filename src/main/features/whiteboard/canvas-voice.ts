@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { canvasVoiceSnapshotSchema, type CanvasProjectData, type CanvasVoiceStatus } from '../../../shared/canvas-project'
 import { buildCanvasPlaybackSchedule } from '../../../shared/canvas-timeline'
 import { canvasProjectDataSchema } from '../../../shared/canvas-project'
-import { splitNarration } from '../../../shared/whiteboard-narration'
 import { loadCanvasProject, withCanvasProjectLock } from './canvas-project'
 import { prepareAudioTimeline } from './audio-timeline'
 import { resolveVoiceConfig } from './voice-config'
@@ -24,7 +23,7 @@ async function configFor(voice: CanvasProjectData['voice']): Promise<Config> { r
 function signature(text: string, voice: CanvasProjectData['voice'], config: Config): string {
   return createHash('sha256').update(JSON.stringify([text, voice.mode, voice.speed, voice.mode === 'cloud' ? voice.speaker : '', config?.cacheId ?? '', config?.provider ?? ''])).digest('hex')
 }
-type RecordFile = { signature: string; audio: string; duration: number; captions?: { text: string; start: number; duration: number }[] }
+type RecordFile = { signature: string; audio: string; duration: number; captions?: { text: string; start: number; duration: number }[]; captionIssue?: string }
 async function record(dir: string, id: string): Promise<RecordFile | null> {
   try {
     const path = join(dir, `${id}.json`), info = await lstat(path)
@@ -35,7 +34,7 @@ async function record(dir: string, id: string): Promise<RecordFile | null> {
     const audioDuration = data.duration
     let captions: RecordFile['captions']
     if ('captions' in data && Array.isArray(data.captions) && data.captions.every(c => c && typeof c.text === 'string' && c.text.length <= 200 && typeof c.start === 'number' && Number.isFinite(c.start) && c.start >= 0 && typeof c.duration === 'number' && Number.isFinite(c.duration) && c.duration > 0 && c.start + c.duration <= audioDuration + .001)) captions = data.captions
-    return { signature: data.signature, audio: data.audio, duration: data.duration, captions }
+    return { signature: data.signature, audio: data.audio, duration: data.duration, captions, captionIssue: 'captionIssue' in data && typeof data.captionIssue === 'string' ? data.captionIssue.slice(0, 500) : undefined }
   } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw new Error('白板视频：配音文件损坏，请重新生成。') }
 }
 export async function canvasVoiceStatuses(root: string, id: string, input: unknown): Promise<CanvasVoiceStatus[]> {
@@ -49,8 +48,21 @@ export async function canvasVoiceStatuses(root: string, id: string, input: unkno
     if (!saved) return { panelId: panel.id, state: 'missing' as const }
     if (unavailable) return { panelId: panel.id, state: 'unavailable' as const }
     if (saved.signature !== signature(panel.narration, data.voice, config)) return { panelId: panel.id, state: 'stale' as const }
-    return { panelId: panel.id, state: 'ready' as const, duration: saved.duration }
+    return { panelId: panel.id, state: 'ready' as const, duration: saved.duration, ...(!saved.captions?.length ? { captionIssue: '缺少字幕时间' } : {}) }
   }))
+}
+export function splitCanvasNarration(text: string): string[] {
+  const result: string[] = []
+  let part = ''
+  for (const char of text) {
+    part += char
+    if ('。！？!?；;'.includes(char) || (part.length >= 40 && '，,、'.includes(char)) || part.length >= 100) {
+      if (part.trim()) result.push(part.trim())
+      part = ''
+    }
+  }
+  if (part.trim()) result.push(part.trim())
+  return result
 }
 export async function generateCanvasVoice(root: string, id: string, revision: string, panelId: string, localSynthesis: typeof synthesizeLocalVoice = synthesizeLocalVoice): Promise<void> {
   if (!uuid.test(panelId) || !/^[a-f0-9]{64}$/.test(revision)) throw new Error('白板视频：画布或工程版本无效。')
@@ -61,19 +73,23 @@ export async function generateCanvasVoice(root: string, id: string, revision: st
     const panel = project.panels.find(item => item.id === panelId); if (!panel?.narration.trim()) throw new Error('白板视频：请先输入旁白。')
     const config = await configFor(project.voice), dir = await folder(root, id), digest = signature(panel.narration, project.voice, config)
     temp = join(dir, `build-${randomUUID()}`); await mkdir(temp, { mode: 0o700 })
-    const chunks = splitNarration(panel.narration.replace(/[\r\n\t]+/g, ' ')).filter(text => text.trim()), segments: { text: string; audioPath: string }[] = []
-    for (const [i, text] of chunks.entries()) {
-      const audio = config ? await synthesizeVolcengine(config.provider, text, project.voice.speaker, project.voice.speed, new AbortController().signal, fetch, async () => config.key, config.url) : await localSynthesis(text, project.voice.speed, temp, new AbortController().signal)
-      const audioPath = join(temp, `${i}.wav`); await writeFile(audioPath, audio, { flag: 'wx', mode: 0o600 }); segments.push({ text, audioPath })
+    const text = panel.narration.replace(/[\r\n\t]+/g, ' ').trim()
+    const segments: { text: string; audioPath: string }[] = []
+    for (const [index, part] of splitCanvasNarration(text).entries()) {
+      const sound = config ? await synthesizeVolcengine(config.provider, part, project.voice.speaker, project.voice.speed, new AbortController().signal, fetch, async () => config.key, config.url) : await localSynthesis(part, project.voice.speed, temp, new AbortController().signal)
+      const audioPath = join(temp, `voice-${index}.wav`)
+      await writeFile(audioPath, sound, { flag: 'wx', mode: 0o600 })
+      segments.push({ text: part, audioPath })
     }
     const timeline = await prepareAudioTimeline([{ beats: [{ segments }] }], temp), audioInfo = await lstat(timeline.audioPath)
     if (audioInfo.size > 30_000_000) throw new Error('白板视频：配音超过大小限制，请缩短旁白。')
+    const wav = await readFile(timeline.audioPath), duration = wav.readUInt32LE(40) / wav.readUInt32LE(28)
+    const captions = timeline.segments.map(({ text, start, duration }) => ({ text, start, duration }))
     await withCanvasProjectLock(root, id, async () => {
       if ((await loadCanvasProject(root, id)).revision !== revision) throw new Error('白板视频：生成期间工程已修改，请重新打开后重试。')
       if (signature(panel.narration, project.voice, await configFor(project.voice)) !== digest) throw new Error('白板视频：语音配置已改变，请重新生成。')
-      const wav = await readFile(timeline.audioPath), duration = wav.readUInt32LE(40) / wav.readUInt32LE(28)
       const previous = await record(dir, panelId).catch(() => null), audio = `${randomUUID()}.wav`, audioPath = join(dir, audio), indexTemp = join(temp, 'index.json')
-      await writeFile(indexTemp, JSON.stringify({ signature: digest, audio, duration, captions: timeline.segments.map(({ text, start, duration }) => ({ text, start, duration })) }), { flag: 'wx', mode: 0o600 })
+      await writeFile(indexTemp, JSON.stringify({ signature: digest, audio, duration, captions }), { flag: 'wx', mode: 0o600 })
       await rename(timeline.audioPath, audioPath)
       try { await rename(indexTemp, join(dir, `${panelId}.json`)) } catch (error) { await rm(audioPath, { force: true }); throw error }
       if (previous && previous.audio !== audio) await rm(join(dir, previous.audio), { force: true }).catch(() => {})
@@ -107,10 +123,32 @@ export async function canvasPlaybackMedia(root: string, id: string, input: unkno
     const saved = await record(dir, panel.id)
     if (!saved) throw new Error(`白板视频：${panel.name}的配音不存在，请重新生成。`)
     if (saved.signature !== signature(panel.narration, data.voice, config)) throw new Error(`白板视频：${panel.name}的配音已改变，请重新生成。`)
-    if (subtitles && !saved.captions?.length) throw new Error(`白板视频：${panel.name}的配音缺少字幕时间，请重新生成配音。`)
+    if (subtitles && !saved.captions?.length) throw new Error(`白板视频：${panel.name}的配音缺少字幕时间，请重新生成配音或关闭字幕后预览。`)
     const bytes = await readFile(join(dir, saved.audio)); totalBytes += bytes.length
     if (totalBytes > 150_000_000) throw new Error('白板视频：配音总大小超过预览限制，请减少画布或旁白。')
     media.push({ panelId: panel.id, audio: `data:audio/wav;base64,${bytes.toString('base64')}`, captions: saved.captions ?? [] })
   }
   return { schedule, media }
+}
+
+/** Save manual timing corrections against the exact audio and caption version shown to the user. */
+export async function updateCanvasCaptionTimes(root: string, id: string, revision: string, panelId: string, expected: unknown, next: unknown): Promise<void> {
+  if (!uuid.test(panelId) || !/^[a-f0-9]{64}$/.test(revision) || !Array.isArray(expected) || !Array.isArray(next) || expected.length === 0 || expected.length !== next.length || expected.length > 1000) throw new Error('白板视频：字幕时间数据无效。')
+  await withCanvasProjectLock(root, id, async () => {
+    const project = await loadCanvasProject(root, id)
+    if (project.revision !== revision) throw new Error('白板视频：工程已更改，请重新打开后调整字幕。')
+    const panel = project.panels.find(item => item.id === panelId)
+    if (!panel) throw new Error('白板视频：画布不存在。')
+    const dir = await folder(root, id), saved = await record(dir, panelId)
+    if (!saved || !saved.captions || saved.signature !== signature(panel.narration, project.voice, await configFor(project.voice))) throw new Error('白板视频：配音已改变，请刷新后重新调整字幕。')
+    if (JSON.stringify(saved.captions) !== JSON.stringify(expected)) throw new Error('白板视频：字幕已改变，请刷新后重新调整。')
+    let end = 0
+    const captions = next.map((item, index) => {
+      if (!item || typeof item !== 'object' || !('text' in item) || item.text !== saved.captions![index].text || !('start' in item) || typeof item.start !== 'number' || !Number.isFinite(item.start) || item.start < 0 || !('duration' in item) || typeof item.duration !== 'number' || !Number.isFinite(item.duration) || item.duration <= 0 || item.start < end - .000001 || item.start + item.duration > saved.duration + .000001) throw new Error('白板视频：字幕时间无效，请确保不重叠且不超出配音。')
+      end = item.start + item.duration
+      return { text: item.text, start: item.start, duration: item.duration }
+    })
+    const temp = join(dir, `.caption-${randomUUID()}.json`)
+    try { await writeFile(temp, JSON.stringify({ signature: saved.signature, audio: saved.audio, duration: saved.duration, captions }), { flag: 'wx', mode: 0o600 }); await rename(temp, join(dir, `${panelId}.json`)) } finally { await rm(temp, { force: true }).catch(() => {}) }
+  })
 }

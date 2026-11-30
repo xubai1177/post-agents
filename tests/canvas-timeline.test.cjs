@@ -7,7 +7,7 @@ const { buildSync } = require('esbuild')
 const dir = mkdtempSync(join(tmpdir(), 'canvas-timeline-test-'))
 const output = join(dir, 'timeline.cjs')
 buildSync({ entryPoints: ['src/renderer/src/features/whiteboard-canvas-timeline.ts'], bundle: true, platform: 'node', format: 'cjs', outfile: output, logLevel: 'silent' })
-const { canvasTimeline, moveCanvasDrawOrder, moveCanvasLayer, penTravelProgress } = require(output)
+const { canvasTimeline, moveCanvasDrawOrder, reorderCanvasDrawOrder, moveCanvasLayer, penTravelProgress } = require(output)
 after(() => rmSync(dir, { recursive: true, force: true }))
 test('绘制顺序独立于图层，旧数据保留默认时间', () => {
   const layers = [{ id: 'a', duration: 2 }, { id: 'b', duration: 3 }, { id: 'c', duration: 1 }]
@@ -64,4 +64,12 @@ test('旁白缺少有效音频时返回问题，不输出估算时间', () => {
   const panel = id => ({ id, narration: '旁白', holdSeconds: 2, items: [] })
   const result = buildCanvasPlaybackSchedule([panel('a'), panel('b'), panel('c'), panel('d')], [{ panelId: 'b', state: 'stale' }, { panelId: 'c', state: 'unavailable' }, { panelId: 'd', state: 'ready', duration: 0 }])
   assert.deepEqual(result, { ok: false, issues: [{ panelId: 'a', reason: 'missing' }, { panelId: 'b', reason: 'stale' }, { panelId: 'c', reason: 'unavailable' }, { panelId: 'd', reason: 'invalid' }] })
+})
+
+test('拖动排序可跨多个元素且不改变图层与时间参数', () => {
+  const items = [{ id: 'a', duration: 1, wait: .2 }, { id: 'b', duration: 2, wait: .3 }, { id: 'c', duration: 3, wait: .4 }]
+  const reordered = reorderCanvasDrawOrder(items, 'a', 'c')
+  assert.deepEqual(reordered.map(item => item.id), ['a', 'b', 'c'])
+  assert.deepEqual(canvasTimeline(reordered).map(entry => entry.item.id), ['b', 'c', 'a'])
+  assert.deepEqual(reordered.map(item => item.wait), [.2, .3, .4])
 })

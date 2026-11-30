@@ -17,6 +17,14 @@ export function moveCanvasDrawOrder<T extends TimedCanvasItem>(items: T[], id: s
   const ranks = new Map(ordered.map((key, rank) => [key, rank]))
   return items.map(item => ({ ...item, drawOrder: ranks.get(item.id) }))
 }
+/** Move an element to the target position without changing its layer. */
+export function reorderCanvasDrawOrder<T extends TimedCanvasItem>(items: T[], id: string, targetId: string): T[] {
+  const ordered = canvasTimeline(items).map(({ item }) => item.id), from = ordered.indexOf(id), to = ordered.indexOf(targetId)
+  if (from < 0 || to < 0 || from === to) return items
+  ordered.splice(to, 0, ordered.splice(from, 1)[0])
+  const ranks = new Map(ordered.map((key, rank) => [key, rank]))
+  return items.map(item => ({ ...item, drawOrder: ranks.get(item.id) }))
+}
 /** Reorder layers without changing the animation order or legacy default waits. */
 export function moveCanvasLayer<T extends TimedCanvasItem>(items: T[], id: string, delta: -1 | 1): T[] {
   const index = items.findIndex(item => item.id === id), target = index + delta
@@ -38,7 +46,7 @@ export interface CanvasPlaybackPanel {
   items: TimedCanvasItem[]
 }
 export type CanvasPlaybackVoice =
-  | { panelId: string; state: 'ready'; duration: number }
+  | { panelId: string; state: 'ready'; duration: number; captionIssue?: string }
   | { panelId: string; state: 'empty' | 'missing' | 'stale' | 'unavailable' }
 export interface CanvasPlaybackEntry {
   panelId: string

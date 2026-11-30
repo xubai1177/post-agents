@@ -9,7 +9,7 @@ const { buildSync } = require('esbuild')
 const bundleDir = mkdtempSync(join(tmpdir(), 'canvas-voice-bundle-'))
 const bundle = join(bundleDir, 'voice.cjs')
 const electronStub = join(bundleDir, 'electron.cjs'); writeFileSync(electronStub, 'module.exports = {}')
-buildSync({ stdin: { contents: `export * from './src/main/features/whiteboard/canvas-voice'; export * from './src/main/features/whiteboard/canvas-project'`, resolveDir: process.cwd(), loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', alias: { electron: electronStub }, outfile: bundle, logLevel: 'silent' })
+buildSync({ stdin: { contents: `export * from './src/main/features/whiteboard/canvas-voice'; export * from './src/main/features/whiteboard/canvas-project'; export * from './src/main/features/whiteboard/local-voice'`, resolveDir: process.cwd(), loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', alias: { electron: electronStub }, outfile: bundle, logLevel: 'silent' })
 const api = require(bundle)
 after(() => rm(bundleDir, { recursive: true, force: true }))
 function wav() { const data = Buffer.alloc(4800), h = Buffer.alloc(44); h.write('RIFF'); h.writeUInt32LE(data.length + 36, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(24000, 24); h.writeUInt32LE(48000, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(data.length, 40); return Buffer.concat([h, data]) }
@@ -31,6 +31,7 @@ test('独立生成、变更后过期与失败保留成功配音', async () => {
     assert.deepEqual(media.media.map(item => item.captions.map(caption => [caption.text, caption.start, caption.duration])), [[['第一段旁白。', 0, 0.1]], [['第二段旁白。', 0, 0.1]]])
     const indexPath = join(root, '白板画布工程', `${project.id}-voice`, `${first.id}.json`), originalIndex = await readFile(indexPath, 'utf8'), legacyIndex = JSON.parse(originalIndex)
     delete legacyIndex.captions; await writeFile(indexPath, JSON.stringify(legacyIndex))
+    assert.equal((await api.canvasVoiceStatuses(root, project.id, project))[0].captionIssue, '缺少字幕时间')
     await assert.rejects(api.canvasPlaybackMedia(root, project.id, project, true), /缺少字幕时间/)
     assert.equal((await api.canvasPlaybackMedia(root, project.id, project, false)).media[0].captions.length, 0)
     await writeFile(indexPath, originalIndex)
@@ -55,12 +56,53 @@ test('独立生成、变更后过期与失败保留成功配音', async () => {
 test('真实 macOS 系统语音可为画布生成并读取配音', { skip: process.env.CANVAS_REAL_VOICE !== '1' }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'canvas-real-voice-test-'))
   try {
-    const project = await api.saveCanvasProject(root, null, null, input()), first = project.panels[0]
-    await api.generateCanvasVoice(root, project.id, project.revision, first.id)
+    const source = input(); source.panels[0].narration = '你好，欢迎观看。接下来开始讲解。'
+    const project = await api.saveCanvasProject(root, null, null, source), first = project.panels[0]; let calls = 0
+    await api.generateCanvasVoice(root, project.id, project.revision, first.id, async (...args) => { calls++; return api.synthesizeLocalVoice(...args) })
+    assert.equal(calls, 2)
     assert.equal((await api.canvasVoiceStatuses(root, project.id, project))[0].state, 'ready')
     assert.match(await api.previewCanvasVoice(root, project.id, project, first.id), /^data:audio\/wav;base64,/)
     const one = { ...project, panels: [first], activePanel: 0 }
     const media = await api.canvasPlaybackMedia(root, project.id, one, true)
     assert.ok(media.media[0].captions.length > 0); assert.ok(media.media[0].captions.every(caption => caption.duration > 0))
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('句子合成为一条音频，字幕使用各片段实际时长', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-segments-'))
+  try {
+    const source = input(); source.panels[0].narration = '你好，欢迎观看。接下来开始讲解！'
+    const project = await api.saveCanvasProject(root, null, null, source); const calls = []
+    await api.generateCanvasVoice(root, project.id, project.revision, project.panels[0].id, async text => { calls.push(text); return wav() })
+    assert.deepEqual(calls, ['你好，欢迎观看。', '接下来开始讲解！'])
+    const media = await api.canvasPlaybackMedia(root, project.id, { ...project, panels: [project.panels[0]], activePanel: 0 }, true)
+    assert.deepEqual(media.media[0].captions.map(c => [c.text, c.start, c.duration]), [['你好，欢迎观看。', 0, .1], ['接下来开始讲解！', .1, .1]])
+    const bytes = Buffer.from(media.media[0].audio.split(',')[1], 'base64')
+    assert.equal(bytes.readUInt32LE(40), 9600)
+    const before = await api.previewCanvasVoice(root, project.id, project, project.panels[0].id)
+    let attempts = 0
+    await assert.rejects(api.generateCanvasVoice(root, project.id, project.revision, project.panels[0].id, async () => { if (++attempts === 2) throw new Error('模拟第二段失败'); return wav() }), /模拟第二段失败/)
+    assert.equal(await api.previewCanvasVoice(root, project.id, project, project.panels[0].id), before)
+    assert.deepEqual(api.splitCanvasNarration('你好，世界。再见！'), ['你好，世界。', '再见！'])
+    assert.ok(api.splitCanvasNarration('长'.repeat(210)).every(part => part.length <= 100))
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('人工调整字幕时间不修改音频，过期及重叠修改被拒绝', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-caption-times-'))
+  try {
+    const source = input(); source.panels[0].narration = '你好。世界。'
+    const project = await api.saveCanvasProject(root, null, null, source), id = project.panels[0].id
+    await api.generateCanvasVoice(root, project.id, project.revision, id, async () => wav())
+    const one = { ...project, panels: [project.panels[0]], activePanel: 0 }, before = await api.previewCanvasVoice(root, project.id, project, id)
+    const expected = (await api.canvasPlaybackMedia(root, project.id, one, true)).media[0].captions
+    const adjusted = [{ ...expected[0], duration: .03 }, { ...expected[1], start: .04, duration: .06 }]
+    await api.updateCanvasCaptionTimes(root, project.id, project.revision, id, expected, adjusted)
+    assert.deepEqual((await api.canvasPlaybackMedia(root, project.id, one, true)).media[0].captions, adjusted)
+    assert.equal(await api.previewCanvasVoice(root, project.id, project, id), before)
+    await assert.rejects(api.updateCanvasCaptionTimes(root, project.id, project.revision, id, expected, adjusted), /字幕已改变/)
+    await assert.rejects(api.updateCanvasCaptionTimes(root, project.id, project.revision, id, adjusted, [{ ...adjusted[0], duration: .09 }, adjusted[1]]), /时间无效/)
+    await assert.rejects(api.updateCanvasCaptionTimes(root, project.id, project.revision, id, adjusted, [{ ...adjusted[0], start: -.0000001 }, adjusted[1]]), /时间无效/)
+    assert.deepEqual((await api.canvasPlaybackMedia(root, project.id, one, true)).media[0].captions, adjusted)
   } finally { await rm(root, { recursive: true, force: true }) }
 })

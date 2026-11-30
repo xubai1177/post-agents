@@ -35,6 +35,7 @@ export interface CanvasWindowApi {
   movieFinish: (jobId: string) => Promise<Result<string>>
   movieCancel: (jobId: string) => Promise<Result<void>>
   movieReveal: () => Promise<Result<void>>
+  updateCaptionTimes: (id: string, revision: string, panelId: string, expected: import('./canvas-playback').CanvasCaption[], next: import('./canvas-playback').CanvasCaption[]) => Promise<Result<void>>
   playbackMedia: (id: string, data: import('./canvas-project').CanvasProjectData, subtitles: boolean) => Promise<Result<import('./canvas-playback').CanvasPlaybackMedia>>
   playbackSchedule: (id: string, data: import('./canvas-project').CanvasProjectData) => Promise<Result<import('./canvas-timeline').CanvasPlaybackSchedule>>
   voiceStatuses: (id: string, data: import('./canvas-project').CanvasVoiceSnapshot) => Promise<Result<import('./canvas-project').CanvasVoiceStatus[]>>

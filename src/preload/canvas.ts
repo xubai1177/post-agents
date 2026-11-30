@@ -10,6 +10,7 @@ const canvas: CanvasWindowApi = {
   movieFinish: jobId => ipcRenderer.invoke('whiteboard:canvas-movie-finish', jobId),
   movieCancel: jobId => ipcRenderer.invoke('whiteboard:canvas-movie-cancel', jobId),
   movieReveal: () => ipcRenderer.invoke('whiteboard:canvas-movie-reveal'),
+  updateCaptionTimes: (id, revision, panelId, expected, next) => ipcRenderer.invoke('whiteboard:canvas-caption-times', id, revision, panelId, expected, next),
   playbackMedia: (id, data, subtitles) => ipcRenderer.invoke('whiteboard:canvas-playback-media', id, data, subtitles),
   playbackSchedule: (id, data) => ipcRenderer.invoke('whiteboard:canvas-playback-schedule', id, data),
   voiceStatuses: (id, data) => ipcRenderer.invoke('whiteboard:canvas-voice-status', id, data),

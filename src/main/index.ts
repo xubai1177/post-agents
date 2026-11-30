@@ -88,7 +88,9 @@ app.whenReady().then(() => {
         { label: '导出备份…', click: () => workspaceAction('export') }
       ] },
       { type: 'separator' },
-      { label: '设置…', click: () => workspaceAction('settings') }
+      { label: '设置…', click: () => workspaceAction('settings') },
+      { type: 'separator' },
+      { label: '关闭窗口', role: 'close', accelerator: 'CommandOrControl+W' }
     ] },
     { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }
   ]

@@ -71,3 +71,19 @@ test('旁白按画布保存、空文字兼容旧工程', async () => {
     await assert.rejects(store.saveCanvasProject(root, reordered.id, reordered.revision, { ...restored, panels: [{ ...restored.panels[0], narration: '字'.repeat(10001) }] }))
   } finally { await rm(root, { recursive: true, force: true }) }
 })
+
+test('字幕样式兼容旧工程，设置保存后可恢复并校验范围', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-project-subtitles-'))
+  try {
+    const first = await store.saveCanvasProject(root, null, null, data())
+    const path = join(root, '白板画布工程', `${first.id}.json`), raw = JSON.parse(await readFile(path, 'utf8'))
+    delete raw.subtitles
+    await writeFile(path, JSON.stringify(raw))
+    const legacy = await store.loadCanvasProject(root, first.id)
+    assert.deepEqual(legacy.subtitles, { enabled: true, fontSize: 3.3, color: '#ffffff', backgroundColor: '#000000', backgroundOpacity: 72, bottom: 5 })
+    const subtitles = { enabled: false, fontSize: 4.5, color: '#ffeecc', backgroundColor: '#223344', backgroundOpacity: 45, bottom: 12 }
+    const saved = await store.saveCanvasProject(root, legacy.id, legacy.revision, { ...legacy, subtitles })
+    assert.deepEqual((await store.loadCanvasProject(root, saved.id)).subtitles, subtitles)
+    await assert.rejects(store.saveCanvasProject(root, saved.id, saved.revision, { ...legacy, subtitles: { ...subtitles, bottom: 41 } }))
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
