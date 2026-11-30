@@ -28,6 +28,7 @@ export interface LocalBackgroundItem { group: LocalBackgroundGroup; filename: st
 export interface CanvasImageUsage { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null; images: number | null }
 export interface CanvasAssetGeneration { asset: CanvasAsset; model: string; usage: CanvasImageUsage }
 export interface CanvasWindowApi {
+  generateProject: (topic: string) => Promise<Result<{ project: import('./canvas-project').CanvasProject; warnings: string[] }>>
   listVoiceConfigs: () => Promise<Result<VoiceConfig[]>>
   previewCloudVoice: (configId: string, speaker: string, text: string, speed: number) => Promise<Result<string>>
   movieStart: (id: string, revision: string, data: import('./canvas-project').CanvasProjectData, subtitles: boolean) => Promise<Result<{ jobId: string; frames: number; media: import('./canvas-playback').CanvasPlaybackMedia } | null>>

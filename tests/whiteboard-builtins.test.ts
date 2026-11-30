@@ -81,3 +81,16 @@ test('背景先绘制底色，再按铺满或平铺绘制图片', async () => {
     if (previous) Object.defineProperty(globalThis, 'DOMMatrix', previous); else Reflect.deleteProperty(globalThis, 'DOMMatrix')
   }
 })
+
+test('画布工程保留独立线条路径和图形填充，并兼容旧元素', async () => {
+  const { canvasProjectDataSchema } = await import('../src/shared/canvas-project')
+  const { randomUUID } = await import('node:crypto')
+  const base = { id: randomUUID(), kind: 'arrow' as const, x: .1, y: .1, w: .4, h: .3, color: '#123456', lineWidth: 3, size: 44, text: '', duration: 2 }
+  const project = { version: 1, name: '测试', activePanel: 0, assets: [], pen: 'pencil', panels: [{ id: randomUUID(), name: '画布', ratio: 'landscape', background: { color: '#ffffff', image: null, name: '', mode: 'cover', scale: 1, x: .5, y: .5 }, items: [base, { ...base, id: randomUUID(), points: [[0, 0], [1, 0], [1, 1]], strokeStyle: 'dashed' }, { ...base, id: randomUUID(), kind: 'rect', fillColor: '#aabbcc' }] }] }
+  const parsed = canvasProjectDataSchema.parse(project)
+  assert.equal(parsed.panels[0].items[0].points, undefined)
+  assert.deepEqual(parsed.panels[0].items[1].points, [[0, 0], [1, 0], [1, 1]])
+  assert.equal(parsed.panels[0].items[1].strokeStyle, 'dashed')
+  assert.equal(parsed.panels[0].items[2].fillColor, '#aabbcc')
+  assert.equal(canvasProjectDataSchema.safeParse({ ...project, panels: [{ ...project.panels[0], items: [{ ...base, points: [[-1, 0], [1, 1]] }] }] }).success, false)
+})

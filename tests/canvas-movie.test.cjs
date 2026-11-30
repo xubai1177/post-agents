@@ -27,6 +27,18 @@ test('隔离工程可生成带音轨的 MP4，并保护既有文件', { skip: pr
     for (let i = 0; i < job.frames; i++) await api.writeCanvasMovieFrame(sender, job.jobId, i, png)
     const result = await api.finishCanvasMovie(sender, job.jobId), bytes = await readFile(result)
     assert.equal(bytes.toString('ascii', 4, 8), 'ftyp'); assert.ok(bytes.includes(Buffer.from('soun')))
+    const silentPanel = { ...data.panels[0], id: randomUUID(), name: '无配音画布', narration: '尚未生成配音。' }
+    const mixedVoices = { ...data, panels: [...data.panels, silentPanel] }
+    const mixedVoicesProject = await api.saveCanvasProject(root, null, null, mixedVoices)
+    await api.generateCanvasVoice(root, mixedVoicesProject.id, mixedVoicesProject.revision, panelId, async () => wav())
+    process.env.CANVAS_TEST_OUTPUT = join(root, 'mixed-voice.mp4')
+    const mixedJob = await api.startCanvasMovie(sender, root, mixedVoicesProject.id, mixedVoicesProject.revision, mixedVoices, true)
+    assert.deepEqual(mixedJob.media.silentPanels, [silentPanel.id])
+    assert.deepEqual(mixedJob.media.media.map(item => item.panelId), [panelId])
+    for (let i = 0; i < mixedJob.frames; i++) await api.writeCanvasMovieFrame(sender, mixedJob.jobId, i, png)
+    const mixedResult = await api.finishCanvasMovie(sender, mixedJob.jobId)
+    assert.equal((await readFile(mixedResult)).toString('ascii', 4, 8), 'ftyp')
+    process.env.CANVAS_TEST_OUTPUT = join(root, 'out.mp4')
     const before = Buffer.from(bytes)
     await assert.rejects(api.startCanvasMovie(sender, root, project.id, project.revision, data, true), /文件已存在/)
     assert.deepEqual(await readFile(result), before)
@@ -41,5 +53,27 @@ test('隔离工程可生成带音轨的 MP4，并保护既有文件', { skip: pr
     const mixed = { ...data, panels: [data.panels[0], { ...data.panels[0], id: randomUUID(), ratio: 'vertical' }] }
     const mixedProject = await api.saveCanvasProject(root, null, null, mixed)
     await assert.rejects(api.startCanvasMovie(sender, root, mixedProject.id, mixedProject.revision, mixed, false), /比例不一致/)
+  } finally { delete process.env.CANVAS_TEST_OUTPUT; await rm(root, { recursive: true, force: true }) }
+})
+
+test('导出准备允许缺少配音并保留其他画布配音', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-silent-movie-')), sender = new EventEmitter(); sender.id = 781; sender.isDestroyed = () => false
+  try {
+    const ids = [randomUUID(), randomUUID()]
+    const data = { version: 1, name: '测试', voice: { mode: 'local', configId: '', speaker: 'zh_female_vv_uranus_bigtts', speed: 1 }, panels: ids.map((id, index) => ({ id, name: `画布 ${index + 1}`, narration: `第${index + 1}段。`, holdSeconds: .1, items: [], background: { color: '#ffffff', image: null, name: '', mode: 'cover', scale: 1, x: .5, y: .5 }, ratio: 'landscape' })), assets: [], activePanel: 0, pen: 'none' }
+    const project = await api.saveCanvasProject(root, null, null, data)
+    await api.generateCanvasVoice(root, project.id, project.revision, ids[0], async () => wav())
+    process.env.CANVAS_TEST_OUTPUT = join(root, 'silent.mp4')
+    const job = await api.startCanvasMovie(sender, root, project.id, project.revision, data, true)
+    assert.deepEqual(job.media.silentPanels, [ids[1]])
+    assert.deepEqual(job.media.media.map(value => value.panelId), [ids[0]])
+    assert.equal(job.media.schedule.panels.length, 2)
+    assert.ok(job.frames > 0)
+    await api.cancelCanvasMovie(sender, job.jobId)
+    const silentProject = await api.saveCanvasProject(root, null, null, data)
+    const silentJob = await api.startCanvasMovie(sender, root, silentProject.id, silentProject.revision, data, true)
+    assert.deepEqual(silentJob.media.silentPanels, ids)
+    assert.equal(silentJob.media.media.length, 0)
+    await api.cancelCanvasMovie(sender, silentJob.jobId)
   } finally { delete process.env.CANVAS_TEST_OUTPUT; await rm(root, { recursive: true, force: true }) }
 })

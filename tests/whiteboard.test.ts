@@ -302,3 +302,30 @@ test('空间不足和包含区域允许的标签有明确处理', async () => {
   const nested = solveLayout([{ ...label, fixed: true, protectedRegion: 'region' }], [{ id: 'region', box: { x: 250, y: 250, w: 600, h: 400 } }])
   assert.deepEqual(nested.issues, [], '区域标签应允许放在其所属区域内')
 })
+
+test('分镜转换为可独立编辑的画布元素并保留旁白', async () => {
+  const { storyboardToCanvas } = await import('../src/main/features/whiteboard/canvas-generate')
+  const input = validateStoryboard({ title: '示例', scenes: [0, 1, 2].map(() => ({ focus: '示例画面', layout: 'diagram', beats: [
+    { narration: '先讲原因。', sticker: '', elements: [{ type: 'box', text: '原因', color: 'green' }] },
+    { narration: '再讲结果。', sticker: '', elements: [{ type: 'circle', text: '结果', color: 'blue' }] }
+  ], relations: [{ from: { beat: 0, element: 0 }, to: { beat: 1, element: 0 }, label: '导致', style: 'dashed' }] })) })
+  const { data } = storyboardToCanvas(input, new Map())
+  assert.equal(data.panels.length, 3)
+  const panel = data.panels[0]
+  assert.equal(panel.narration, '先讲原因。再讲结果。')
+  assert.ok(panel.items.some(item => item.kind === 'rect'))
+  assert.ok(panel.items.some(item => item.kind === 'text' && item.text === '原因'))
+  assert.ok(panel.items.some(item => item.kind === 'arrow' && item.strokeStyle === 'dashed' && item.points?.length))
+  assert.ok(panel.items.some(item => item.kind === 'text' && item.text === '导致'))
+  assert.equal(new Set(panel.items.map(item => item.id)).size, panel.items.length)
+})
+
+test('生成画布按当前配音字幕安排元素，旁白修改后回退手动顺序', async () => {
+  const { buildCanvasPlaybackSchedule } = await import('../src/shared/canvas-timeline')
+  const panel = { id: 'panel', narration: '第一句。第二句。', cueNarration: '第一句。第二句。', holdSeconds: 1, items: [{ id: 'a', duration: 1, wait: 0, cueOffset: 0 }, { id: 'b', duration: 1, wait: 0, cueOffset: 4 }] }
+  const voice = [{ panelId: 'panel', state: 'ready' as const, duration: 6, captions: [{ text: '第一句。', start: 0, duration: 3 }, { text: '第二句。', start: 3, duration: 3 }] }]
+  const anchored = buildCanvasPlaybackSchedule([panel], voice)
+  assert.equal(anchored.ok && anchored.panels[0].items[1].start, 3)
+  const edited = buildCanvasPlaybackSchedule([{ ...panel, narration: '修改了。' }], voice)
+  assert.equal(edited.ok && edited.panels[0].items[1].start, 1)
+})

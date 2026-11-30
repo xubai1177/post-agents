@@ -1,6 +1,7 @@
 import type { CanvasPlaybackSchedule } from './canvas-timeline'
 export interface CanvasCaption { text: string; start: number; duration: number }
 export interface CanvasPlaybackMedia {
+  silentPanels?: string[]
   schedule: Extract<CanvasPlaybackSchedule, { ok: true }>
   media: { panelId: string; audio: string; captions: CanvasCaption[] }[]
 }

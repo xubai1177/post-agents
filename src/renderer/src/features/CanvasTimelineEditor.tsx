@@ -22,7 +22,7 @@ export function CanvasTimelineEditor({ projectId, revision, dirty, onBusy, data,
   useEffect(() => {
     let live = true; setMedia(null); setCaptionIndex(null); setMessage(''); setLoading(true); setPlaying(false); setTime(0); setEngaged(false); onFrame(null, '')
     const chosen = { ...data, panels: [panel], activePanel: 0 }
-    void window.canvasApi.playbackMedia(projectId, chosen, data.subtitles.enabled).then(result => { if (!live) return; if (result.ok) setMedia(result.value); else setMessage(result.error) }).catch(() => { if (live) setMessage('无法读取本页配音，请重试。') }).finally(() => { if (live) setLoading(false) })
+    void window.canvasApi.playbackMedia(projectId, chosen, data.subtitles.enabled).then(result => { if (!live) return; if (result.ok) { setMedia(result.value); if (result.value.silentPanels?.includes(panel.id)) setMessage('配音未生成或需要更新，当前无声预览。') } else setMessage(result.error) }).catch(() => { if (live) setMessage('无法读取本页配音，请重试。') }).finally(() => { if (live) setLoading(false) })
     return () => { live = false; audio.current?.pause(); audio.current = null }
   // Voice media depends on narration and voice settings; drawing timing is calculated locally.
   }, [signature])

@@ -3,6 +3,7 @@ import type { CanvasWindowApi } from '../shared/whiteboard'
 
 window.addEventListener('DOMContentLoaded', () => { document.documentElement.dataset.windowPlatform = process.platform })
 const canvas: CanvasWindowApi = {
+  generateProject: topic => ipcRenderer.invoke('whiteboard:canvas-project-generate', topic),
   listVoiceConfigs: () => ipcRenderer.invoke('whiteboard:canvas-voice-configs'),
   previewCloudVoice: (configId, speaker, text, speed) => ipcRenderer.invoke('whiteboard:canvas-voice-sample', configId, speaker, text, speed),
   movieStart: (id, revision, data, subtitles) => ipcRenderer.invoke('whiteboard:canvas-movie-start', id, revision, data, subtitles),

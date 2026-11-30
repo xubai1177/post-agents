@@ -37,7 +37,7 @@ export async function startCanvasMovie(sender: WebContents, root: string, id: st
   if (JSON.stringify(data) !== JSON.stringify(snapshot)) throw new Error('白板视频：请先保存工程，再导出视频。')
   if (data.panels.every(panel => !panel.items.length && !panel.narration.trim() && !panel.background.image && panel.background.color.toLowerCase() === '#ffffff')) throw new Error('白板视频：工程没有内容，请先添加画面或旁白。')
   if (new Set(data.panels.map(panel => panel.ratio)).size !== 1) throw new Error('白板视频：画布比例不一致，请统一横竖比例后导出。')
-  const media = await canvasPlaybackMedia(root, id, data, subtitles)
+  const media = await canvasPlaybackMedia(root, id, data, subtitles, true)
   const frames = Math.ceil(media.schedule.duration * 30)
   if (frames <= 0) throw new Error('白板视频：工程时长为零，请设置画面停留时间。')
   if (frames > 112500) throw new Error('白板视频：视频时长超过导出限制。')

@@ -48,7 +48,7 @@ export async function canvasVoiceStatuses(root: string, id: string, input: unkno
     if (!saved) return { panelId: panel.id, state: 'missing' as const }
     if (unavailable) return { panelId: panel.id, state: 'unavailable' as const }
     if (saved.signature !== signature(panel.narration, data.voice, config)) return { panelId: panel.id, state: 'stale' as const }
-    return { panelId: panel.id, state: 'ready' as const, duration: saved.duration, ...(!saved.captions?.length ? { captionIssue: '缺少字幕时间' } : {}) }
+    return { panelId: panel.id, state: 'ready' as const, duration: saved.duration, captions: saved.captions, ...(!saved.captions?.length ? { captionIssue: '缺少字幕时间' } : {}) }
   }))
 }
 export function splitCanvasNarration(text: string): string[] {
@@ -111,15 +111,18 @@ export async function canvasPlaybackSchedule(root: string, id: string, input: un
   return buildCanvasPlaybackSchedule(data.panels, voices)
 }
 
-export async function canvasPlaybackMedia(root: string, id: string, input: unknown, subtitles: boolean) {
+export async function canvasPlaybackMedia(root: string, id: string, input: unknown, subtitles: boolean, allowSilent = false) {
   const data = canvasProjectDataSchema.parse(input)
-  const schedule = await canvasPlaybackSchedule(root, id, data)
+  const voices = await canvasVoiceStatuses(root, id, { voice: data.voice, panels: data.panels.map(({ id, narration }) => ({ id, narration })) })
+  const schedule = buildCanvasPlaybackSchedule(data.panels, voices, allowSilent)
+  const ready = new Set(voices.filter(voice => voice.state === 'ready').map(voice => voice.panelId))
+  const silentPanels = data.panels.filter(panel => panel.narration.trim() && !ready.has(panel.id)).map(panel => panel.id)
   if (!schedule.ok) throw new Error(`白板视频：${schedule.issues.map(issue => data.panels.find(panel => panel.id === issue.panelId)?.name ?? '画布').join('、')}的配音未生成或需要更新。`)
-  const dir = await folder(root, id), config = data.panels.some(panel => panel.narration.trim()) ? await configFor(data.voice) : null
+  const dir = await folder(root, id), config = ready.size ? await configFor(data.voice) : null
   let totalBytes = 0
   const media: { panelId: string; audio: string; captions: { text: string; start: number; duration: number }[] }[] = []
   for (const panel of data.panels) {
-    if (!panel.narration.trim()) continue
+    if (!panel.narration.trim() || !ready.has(panel.id)) continue
     const saved = await record(dir, panel.id)
     if (!saved) throw new Error(`白板视频：${panel.name}的配音不存在，请重新生成。`)
     if (saved.signature !== signature(panel.narration, data.voice, config)) throw new Error(`白板视频：${panel.name}的配音已改变，请重新生成。`)
@@ -128,7 +131,7 @@ export async function canvasPlaybackMedia(root: string, id: string, input: unkno
     if (totalBytes > 150_000_000) throw new Error('白板视频：配音总大小超过预览限制，请减少画布或旁白。')
     media.push({ panelId: panel.id, audio: `data:audio/wav;base64,${bytes.toString('base64')}`, captions: saved.captions ?? [] })
   }
-  return { schedule, media }
+  return { schedule, media, silentPanels }
 }
 
 /** Save manual timing corrections against the exact audio and caption version shown to the user. */

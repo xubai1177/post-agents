@@ -106,3 +106,24 @@ test('人工调整字幕时间不修改音频，过期及重叠修改被拒绝',
     assert.deepEqual((await api.canvasPlaybackMedia(root, project.id, one, true)).media[0].captions, adjusted)
   } finally { await rm(root, { recursive: true, force: true }) }
 })
+
+test('缺失或过期配音时允许无声时间表，严格模式仍要求有效配音', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-silent-preview-'))
+  try {
+    let project = await api.saveCanvasProject(root, null, null, input())
+    const [first, second] = project.panels
+    const silent = await api.canvasPlaybackMedia(root, project.id, project, true, true)
+    assert.deepEqual(silent.silentPanels, [first.id, second.id])
+    assert.equal(silent.media.length, 0)
+    assert.deepEqual(silent.schedule.panels.map(panel => panel.panelId), project.panels.map(panel => panel.id))
+    await assert.rejects(api.canvasPlaybackMedia(root, project.id, project, true), /配音未生成或需要更新/)
+    await api.generateCanvasVoice(root, project.id, project.revision, first.id, async () => wav())
+    const mixed = await api.canvasPlaybackMedia(root, project.id, project, true, true)
+    assert.deepEqual(mixed.silentPanels, [second.id])
+    assert.deepEqual(mixed.media.map(value => value.panelId), [first.id])
+    project = await api.saveCanvasProject(root, project.id, project.revision, { ...project, panels: project.panels.map((panel, i) => i ? panel : { ...panel, narration: '已经修改。' }) })
+    const stale = await api.canvasPlaybackMedia(root, project.id, project, true, true)
+    assert.deepEqual(stale.silentPanels, [first.id, second.id])
+    assert.equal(stale.media.length, 0)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
