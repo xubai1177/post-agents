@@ -11,7 +11,7 @@ export type CanvasProjectData = z.infer<typeof canvasProjectDataSchema>
 export interface CanvasProject extends CanvasProjectData { id: string; revision: string; updatedAt: string }
 export interface CanvasProjectSummary { id: string; name: string; updatedAt: string }
 
-export type CanvasVoiceStatus = { panelId: string; state: 'empty' | 'missing' | 'ready' | 'stale' | 'unavailable' }
+export type CanvasVoiceStatus = import('./canvas-timeline').CanvasPlaybackVoice
 
 export const canvasVoiceSnapshotSchema = z.object({ voice: canvasVoiceSettingsSchema, panels: z.array(z.object({ id, narration: z.string().max(10000) })).min(1).max(100) })
 export type CanvasVoiceSnapshot = z.infer<typeof canvasVoiceSnapshotSchema>

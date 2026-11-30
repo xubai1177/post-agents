@@ -7,6 +7,7 @@ import { WhiteboardCanvas } from './WhiteboardCanvas'
 export function CanvasWindow() {
   useEffect(() => {
     let active = true
+    document.documentElement.dataset.windowSurface = 'canvas'
     const system = window.matchMedia('(prefers-color-scheme: dark)')
     const refresh = async () => {
       const result = await window.canvasApi.appearance()
@@ -19,7 +20,7 @@ export function CanvasWindow() {
     }
     const update = () => { void refresh().catch(() => {}) }
     update(); system.addEventListener('change', update); window.addEventListener('focus', update)
-    return () => { active = false; system.removeEventListener('change', update); window.removeEventListener('focus', update) }
+    return () => { active = false; delete document.documentElement.dataset.windowSurface; system.removeEventListener('change', update); window.removeEventListener('focus', update) }
   }, [])
   return <WhiteboardCanvas onBack={async () => { const result = await window.canvasApi.close(); if (!result.ok) throw new Error(result.error) }} onBusy={() => {}}/>
 }

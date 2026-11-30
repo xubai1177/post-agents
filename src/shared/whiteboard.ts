@@ -30,6 +30,13 @@ export interface CanvasAssetGeneration { asset: CanvasAsset; model: string; usag
 export interface CanvasWindowApi {
   listVoiceConfigs: () => Promise<Result<VoiceConfig[]>>
   previewCloudVoice: (configId: string, speaker: string, text: string, speed: number) => Promise<Result<string>>
+  movieStart: (id: string, revision: string, data: import('./canvas-project').CanvasProjectData, subtitles: boolean) => Promise<Result<{ jobId: string; frames: number; media: import('./canvas-playback').CanvasPlaybackMedia } | null>>
+  movieFrame: (jobId: string, index: number, bytes: Uint8Array) => Promise<Result<void>>
+  movieFinish: (jobId: string) => Promise<Result<string>>
+  movieCancel: (jobId: string) => Promise<Result<void>>
+  movieReveal: () => Promise<Result<void>>
+  playbackMedia: (id: string, data: import('./canvas-project').CanvasProjectData, subtitles: boolean) => Promise<Result<import('./canvas-playback').CanvasPlaybackMedia>>
+  playbackSchedule: (id: string, data: import('./canvas-project').CanvasProjectData) => Promise<Result<import('./canvas-timeline').CanvasPlaybackSchedule>>
   voiceStatuses: (id: string, data: import('./canvas-project').CanvasVoiceSnapshot) => Promise<Result<import('./canvas-project').CanvasVoiceStatus[]>>
   generateVoice: (id: string, revision: string, panelId: string) => Promise<Result<void>>
   previewVoice: (id: string, data: import('./canvas-project').CanvasVoiceSnapshot, panelId: string) => Promise<Result<string>>

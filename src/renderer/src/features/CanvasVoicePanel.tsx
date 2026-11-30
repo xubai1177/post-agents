@@ -4,9 +4,9 @@ import { VoicePicker } from './VoicePicker'
 import type { CanvasProjectData, CanvasVoiceStatus } from '../../../shared/canvas-project'
 import type { VoiceConfig } from '../../../shared/whiteboard'
 
-type Props = { projectId: string | null; revision: string | null; data: CanvasProjectData; activePanel: number; dirty: boolean; disabled: boolean; onChange: (voice: CanvasProjectData['voice']) => void; onBusy: (busy: boolean) => void }
+type Props = { projectId: string | null; revision: string | null; data: CanvasProjectData; activePanel: number; dirty: boolean; disabled: boolean; visible: boolean; onChange: (voice: CanvasProjectData['voice']) => void; onBusy: (busy: boolean) => void; onSave: () => void }
 const labels: Record<CanvasVoiceStatus['state'], string> = { empty: '无旁白', missing: '未生成', ready: '已生成', stale: '需要更新', unavailable: '语音配置不可用' }
-export function CanvasVoicePanel({ projectId, revision, data, activePanel, dirty, disabled, onChange, onBusy }: Props) {
+export function CanvasVoicePanel({ projectId, revision, data, activePanel, dirty, disabled, visible, onChange, onBusy, onSave }: Props) {
   const [configs, setConfigs] = useState<VoiceConfig[]>([]), [configError, setConfigError] = useState('')
   const [statuses, setStatuses] = useState<CanvasVoiceStatus[]>([]), [statusError, setStatusError] = useState(''), [error, setError] = useState('')
   const [generating, setGenerating] = useState<string | null>(null), [failed, setFailed] = useState<Record<string, string>>({}), [playing, setPlaying] = useState(false), [refresh, setRefresh] = useState(0)
@@ -27,6 +27,7 @@ export function CanvasVoicePanel({ projectId, revision, data, activePanel, dirty
   // Only voice settings and narration affect validity; other canvas edits do not.
   }, [projectId, signature, refresh])
   useEffect(() => { previewRequest.current++; player.current?.pause(); player.current = null; setPlaying(false) }, [projectId, panel.id, signature])
+  useEffect(() => { if (!visible) { previewRequest.current++; player.current?.pause(); player.current = null; setPlaying(false) } }, [visible])
   useEffect(() => { setFailed({}); setError('') }, [projectId, signature])
   useEffect(() => () => { request.current++; player.current?.pause() }, [])
   const status = statuses.find(item => item.panelId === panel.id)?.state
@@ -61,16 +62,18 @@ export function CanvasVoicePanel({ projectId, revision, data, activePanel, dirty
   }
   const pending = data.panels.filter(item => item.narration.trim() && statuses.some(status => status.panelId === item.id && status.state !== 'ready'))
   return <section className="wb-canvas-voice" aria-labelledby="canvas-voice-title">
-    <h2 id="canvas-voice-title">工程配音</h2>
-    <label htmlFor="canvas-voice-provider">配音方式</label><select id="canvas-voice-provider" disabled={disabled} value={voice.mode === 'local' ? 'local' : voice.configId} onChange={event => onChange({ ...voice, mode: event.target.value === 'local' ? 'local' : 'cloud', configId: event.target.value === 'local' ? '' : event.target.value })}><option value="local">macOS 系统语音</option>{voice.mode === 'cloud' && !configs.some(item => item.id === voice.configId) && <option value={voice.configId}>配置不可用</option>}{configs.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
-    {voice.mode === 'cloud' && <VoicePicker value={voice.speaker} onChange={speaker => onChange({ ...voice, speaker })} configId={voice.configId} speed={voice.speed} disabled={disabled || !!configError} preview={window.canvasApi.previewCloudVoice}/>}
-    <label htmlFor="canvas-voice-speed">语速</label><select id="canvas-voice-speed" value={voice.speed} disabled={disabled} onChange={event => onChange({ ...voice, speed: Number(event.target.value) })}><option value={0.8}>较慢</option><option value={1}>标准</option><option value={1.2}>较快</option><option value={1.4}>快速</option></select>
-    {voice.mode === 'local' ? <p>使用 macOS 当前系统语音。</p> : <p>云端配音和试听可能产生用量。</p>}
-    {configError && <p role="alert">{configError}</p>}{statusError && <><p role="alert">{statusError}</p><Button type="button" size="sm" variant="outline" onClick={() => setRefresh(value => value + 1)}>重试读取状态</Button></>}
-    <p role="status">本页配音：{generating === panel.id ? '生成中…' : failed[panel.id] ? '生成失败' : status ? labels[status] : '正在检查…'}</p>
-    {failed[panel.id] && <p role="alert">{failed[panel.id]}</p>}{dirty && <p>请先保存工程，再生成配音。</p>}
-    <div className="wb-canvas-voice-actions"><Button size="sm" disabled={!canGenerate || !panel.narration.trim()} onClick={() => void generate([panel.id])}>{generating === panel.id ? '生成中…' : status === 'ready' ? '重新生成本页' : '生成本页配音'}</Button><Button size="sm" variant="outline" disabled={status !== 'ready' || !!generating} onClick={() => void preview()}>{playing ? '停止试听' : '试听本页'}</Button></div>
-    <Button size="sm" variant="outline" disabled={!canGenerate || !pending.length || !!statusError} onClick={() => void generate(pending.map(item => item.id))}>生成待更新配音{pending.length > 0 ? `（${pending.length}）` : ''}</Button>
+    <div className="wb-voice-heading"><h2 id="canvas-voice-title">本页配音</h2><span role="status">{generating === panel.id ? '生成中…' : failed[panel.id] ? '生成失败' : status ? labels[status] : '正在检查…'}</span></div>
+    {failed[panel.id] && <p role="alert">{failed[panel.id]}</p>}{!panel.narration.trim() ? <p>请输入本页旁白后生成配音。</p> : dirty ? <><p>请先保存工程，再生成配音。</p><Button size="sm" variant="outline" disabled={disabled} onClick={onSave}>保存工程</Button></> : null}
+    <div className="wb-canvas-voice-actions"><Button size="sm" disabled={!canGenerate || !panel.narration.trim()} onClick={() => void generate([panel.id])}>{generating === panel.id ? '生成中…' : status === 'ready' ? '重新生成' : '生成配音'}</Button><Button size="sm" variant="outline" disabled={status !== 'ready' || !!generating} onClick={() => void preview()}>{playing ? '停止试听' : '试听'}</Button></div>
+    <details className="wb-voice-settings"><summary>工程配音设置</summary><div className="wb-voice-settings-body">
+      <label htmlFor="canvas-voice-provider">配音方式</label><select id="canvas-voice-provider" disabled={disabled} value={voice.mode === 'local' ? 'local' : voice.configId} onChange={event => onChange({ ...voice, mode: event.target.value === 'local' ? 'local' : 'cloud', configId: event.target.value === 'local' ? '' : event.target.value })}><option value="local">macOS 系统语音</option>{voice.mode === 'cloud' && !configs.some(item => item.id === voice.configId) && <option value={voice.configId}>配置不可用</option>}{configs.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
+      {voice.mode === 'cloud' && <VoicePicker value={voice.speaker} onChange={speaker => onChange({ ...voice, speaker })} configId={voice.configId} speed={voice.speed} disabled={disabled || !!configError} preview={window.canvasApi.previewCloudVoice}/>}
+      <label htmlFor="canvas-voice-speed">语速</label><select id="canvas-voice-speed" value={voice.speed} disabled={disabled} onChange={event => onChange({ ...voice, speed: Number(event.target.value) })}><option value={0.8}>较慢</option><option value={1}>标准</option><option value={1.2}>较快</option><option value={1.4}>快速</option></select>
+      {voice.mode === 'local' ? <p>使用 macOS 当前系统语音。</p> : <p>云端配音和试听可能产生用量。</p>}
+      <Button size="sm" variant="outline" disabled={!canGenerate || !pending.length || !!statusError} onClick={() => void generate(pending.map(item => item.id))}>生成待更新配音{pending.length > 0 ? `（${pending.length}）` : ''}</Button>
+    </div></details>
+    {voice.mode === 'cloud' && (configError || !configs.some(item => item.id === voice.configId)) && <p role="alert">{configError || '语音配置不可用，请在工程配音设置中重新选择。'}</p>}
+    {statusError && <><p role="alert">{statusError}</p><Button type="button" size="sm" variant="outline" onClick={() => setRefresh(value => value + 1)}>重试读取状态</Button></>}
     {error && <p role="alert">{error}</p>}
   </section>
 }

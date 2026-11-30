@@ -40,3 +40,28 @@ test('调整图层只改变遮盖顺序，并保留旧工程的动画顺序和�
   assert.deepEqual(animated.map(item => item.id), ['b', 'a', 'c'])
   assert.deepEqual(canvasTimeline(animated).map(entry => entry.item.id), ['a', 'c', 'b'])
 })
+
+test('多画布按绘制和旁白较长者结束后停留，并处理静态画面', () => {
+  const { buildCanvasPlaybackSchedule } = require(output)
+  const panels = [
+    { id: 'a', narration: '旁白', holdSeconds: 2, items: [{ id: 'x', duration: 3, wait: 1 }] },
+    { id: 'b', narration: '旁白', holdSeconds: 1, items: [{ id: 'y', duration: 5, wait: 0 }] },
+    { id: 'c', narration: '', holdSeconds: 2, items: [] },
+    { id: 'd', narration: '', holdSeconds: 0, items: [] }
+  ]
+  const result = buildCanvasPlaybackSchedule(panels, [{ panelId: 'a', state: 'ready', duration: 6 }, { panelId: 'b', state: 'ready', duration: 2 }])
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.panels.map(({ panelId, start, drawingEnd, voiceEnd, holdStart, end }) => [panelId, start, drawingEnd, voiceEnd, holdStart, end]), [
+    ['a', 0, 4, 6, 6, 8], ['b', 8, 13, 10, 13, 14], ['c', 14, 14, 14, 14, 16], ['d', 16, 16, 16, 16, 16]
+  ])
+  assert.equal(result.duration, 16)
+  assert.deepEqual(result.panels[0].items.map(({ start, end }) => [start, end]), [[1, 4]])
+  assert.deepEqual(buildCanvasPlaybackSchedule([panels[2], panels[0]], [{ panelId: 'a', state: 'ready', duration: 6 }]).panels.map(x => [x.panelId, x.start, x.end]), [['c', 0, 2], ['a', 2, 10]])
+})
+
+test('旁白缺少有效音频时返回问题，不输出估算时间', () => {
+  const { buildCanvasPlaybackSchedule } = require(output)
+  const panel = id => ({ id, narration: '旁白', holdSeconds: 2, items: [] })
+  const result = buildCanvasPlaybackSchedule([panel('a'), panel('b'), panel('c'), panel('d')], [{ panelId: 'b', state: 'stale' }, { panelId: 'c', state: 'unavailable' }, { panelId: 'd', state: 'ready', duration: 0 }])
+  assert.deepEqual(result, { ok: false, issues: [{ panelId: 'a', reason: 'missing' }, { panelId: 'b', reason: 'stale' }, { panelId: 'c', reason: 'unavailable' }, { panelId: 'd', reason: 'invalid' }] })
+})

@@ -1,0 +1,45 @@
+const { test, after } = require('node:test')
+const assert = require('node:assert/strict')
+const { mkdtemp, rm, readFile } = require('node:fs/promises')
+const { mkdtempSync, writeFileSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const { join } = require('node:path')
+const { EventEmitter } = require('node:events')
+const { randomUUID } = require('node:crypto')
+const { buildSync } = require('esbuild')
+const bundleDir = mkdtempSync(join(tmpdir(), 'canvas-movie-test-'))
+const stub = join(bundleDir, 'electron.cjs'), output = join(bundleDir, 'bundle.cjs')
+writeFileSync(stub, `exports.app={isPackaged:false,getAppPath:()=>process.cwd()};exports.BrowserWindow={fromWebContents:()=>({})};exports.dialog={showSaveDialog:async()=>({canceled:false,filePath:process.env.CANVAS_TEST_OUTPUT})};exports.shell={showItemInFolder:()=>{}}`)
+buildSync({ stdin: { contents: `export * from './src/main/features/whiteboard/canvas-project'; export * from './src/main/features/whiteboard/canvas-voice'; export * from './src/main/features/whiteboard/canvas-movie'`, resolveDir: process.cwd(), loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', alias: { electron: stub }, outfile: output, logLevel: 'silent' })
+const api = require(output)
+after(() => rm(bundleDir, { recursive: true, force: true }))
+function wav() { const data = Buffer.alloc(4800), h = Buffer.alloc(44); h.write('RIFF'); h.writeUInt32LE(data.length + 36,4); h.write('WAVEfmt ',8); h.writeUInt32LE(16,16); h.writeUInt16LE(1,20); h.writeUInt16LE(1,22); h.writeUInt32LE(24000,24); h.writeUInt32LE(48000,28); h.writeUInt16LE(2,32); h.writeUInt16LE(16,34); h.write('data',36); h.writeUInt32LE(data.length,40); return Buffer.concat([h,data]) }
+test('隔离工程可生成带音轨的 MP4，并保护既有文件', { skip: process.env.CANVAS_REAL_MOVIE !== '1' }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-movie-workspace-')), sender = new EventEmitter(); sender.id = 12345; sender.isDestroyed = () => false
+  try {
+    const panelId = randomUUID(), data = { version: 1, name: '测试', voice: { mode: 'local', configId: '', speaker: 'zh_female_vv_uranus_bigtts', speed: 1 }, panels: [{ id: panelId, name: '画布 1', narration: '你好。', holdSeconds: .1, items: [], background: { color: '#ffffff', image: null, name: '', mode: 'cover', scale: 1, x: .5, y: .5 }, ratio: 'landscape' }], assets: [], activePanel: 0, pen: 'none' }
+    const project = await api.saveCanvasProject(root, null, null, data)
+    await api.generateCanvasVoice(root, project.id, project.revision, panelId, async () => wav())
+    process.env.CANVAS_TEST_OUTPUT = join(root, 'out.mp4')
+    const job = await api.startCanvasMovie(sender, root, project.id, project.revision, data, true)
+    assert.equal(job.media.media[0].captions[0].text, '你好。')
+    const png = await readFile('src/renderer/public/icon.png')
+    for (let i = 0; i < job.frames; i++) await api.writeCanvasMovieFrame(sender, job.jobId, i, png)
+    const result = await api.finishCanvasMovie(sender, job.jobId), bytes = await readFile(result)
+    assert.equal(bytes.toString('ascii', 4, 8), 'ftyp'); assert.ok(bytes.includes(Buffer.from('soun')))
+    const before = Buffer.from(bytes)
+    await assert.rejects(api.startCanvasMovie(sender, root, project.id, project.revision, data, true), /文件已存在/)
+    assert.deepEqual(await readFile(result), before)
+    process.env.CANVAS_TEST_OUTPUT = join(root, 'cancelled.mp4')
+    const cancelled = await api.startCanvasMovie(sender, root, project.id, project.revision, data, true)
+    await api.cancelCanvasMovie(sender, cancelled.jobId)
+    await assert.rejects(api.writeCanvasMovieFrame(sender, cancelled.jobId, 0, png), /不存在/)
+    await assert.rejects(readFile(process.env.CANVAS_TEST_OUTPUT), /ENOENT/)
+    const blank = { ...data, panels: [{ ...data.panels[0], narration: '' }] }
+    const blankProject = await api.saveCanvasProject(root, null, null, blank)
+    await assert.rejects(api.startCanvasMovie(sender, root, blankProject.id, blankProject.revision, blank, true), /没有内容/)
+    const mixed = { ...data, panels: [data.panels[0], { ...data.panels[0], id: randomUUID(), ratio: 'vertical' }] }
+    const mixedProject = await api.saveCanvasProject(root, null, null, mixed)
+    await assert.rejects(api.startCanvasMovie(sender, root, mixedProject.id, mixedProject.revision, mixed, false), /比例不一致/)
+  } finally { delete process.env.CANVAS_TEST_OUTPUT; await rm(root, { recursive: true, force: true }) }
+})

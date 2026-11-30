@@ -2,7 +2,8 @@ import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { readFile, stat } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { listCanvasProjects, loadCanvasProject, saveCanvasProject } from '../features/whiteboard/canvas-project'
-import { canvasVoiceStatuses, generateCanvasVoice, previewCanvasVoice } from '../features/whiteboard/canvas-voice'
+import { canvasPlaybackMedia, canvasPlaybackSchedule, canvasVoiceStatuses, generateCanvasVoice, previewCanvasVoice } from '../features/whiteboard/canvas-voice'
+import { startCanvasMovie, writeCanvasMovieFrame, finishCanvasMovie, cancelCanvasMovie, revealCanvasMovie } from '../features/whiteboard/canvas-movie'
 import { saveCanvasVideo } from '../features/whiteboard/canvas-export'
 import { decodeCanvasAsset, generateCanvasAsset } from '../features/whiteboard/canvas-assets'
 import { listLocalBackgrounds, readLocalBackground } from '../features/whiteboard/local-backgrounds'
@@ -39,6 +40,13 @@ export function registerWhiteboard(): void {
   ipcMain.handle('whiteboard:canvas-open', event => safe(event, async () => { if (isCanvasWindow(event.sender)) throw new Error('白板视频：画布已打开。'); await openCanvasWindow(await getDraftsDirectory()) }))
   ipcMain.handle('whiteboard:canvas-voice-configs', event => safe(event, async () => { if (!isCanvasWindow(event.sender)) throw new Error('白板视频：窗口无效。'); return listVoiceConfigs() }))
   ipcMain.handle('whiteboard:canvas-voice-sample', (event, configId: unknown, speaker: unknown, text: unknown, speed: unknown) => safe(event, () => { if (!isCanvasWindow(event.sender)) throw new Error('白板视频：窗口无效。'); return previewCloudVoice(configId, speaker, text, speed) }))
+  ipcMain.handle('whiteboard:canvas-movie-start', (event, id: unknown, revision: unknown, data: unknown, subtitles: unknown) => safe(event, () => { if (typeof id !== 'string' || typeof revision !== 'string' || typeof subtitles !== 'boolean') throw new Error('白板视频：导出设置无效。'); return startCanvasMovie(event.sender, canvasWorkspace(event.sender), id, revision, data, subtitles) }))
+  ipcMain.handle('whiteboard:canvas-movie-frame', (event, id: unknown, index: unknown, bytes: unknown) => safe(event, () => { canvasWorkspace(event.sender); if (typeof id !== 'string' || typeof index !== 'number') throw new Error('白板视频：导出任务无效。'); return writeCanvasMovieFrame(event.sender, id, index, bytes) }))
+  ipcMain.handle('whiteboard:canvas-movie-finish', (event, id: unknown) => safe(event, () => { canvasWorkspace(event.sender); if (typeof id !== 'string') throw new Error('白板视频：导出任务无效。'); return finishCanvasMovie(event.sender, id) }))
+  ipcMain.handle('whiteboard:canvas-movie-cancel', (event, id: unknown) => safe(event, () => { canvasWorkspace(event.sender); if (typeof id !== 'string') throw new Error('白板视频：导出任务无效。'); return cancelCanvasMovie(event.sender, id) }))
+  ipcMain.handle('whiteboard:canvas-movie-reveal', event => safe(event, async () => { canvasWorkspace(event.sender); revealCanvasMovie(event.sender) }))
+  ipcMain.handle('whiteboard:canvas-playback-media', (event, id: unknown, data: unknown, subtitles: unknown) => safe(event, () => { if (typeof id !== 'string' || typeof subtitles !== 'boolean') throw new Error('白板视频：播放设置无效。'); return canvasPlaybackMedia(canvasWorkspace(event.sender), id, data, subtitles) }))
+  ipcMain.handle('whiteboard:canvas-playback-schedule', (event, id: unknown, data: unknown) => safe(event, () => { if (typeof id !== 'string') throw new Error('白板视频：工程编号无效。'); return canvasPlaybackSchedule(canvasWorkspace(event.sender), id, data) }))
   ipcMain.handle('whiteboard:canvas-voice-status', (event, id: unknown, data: unknown) => safe(event, () => { if (typeof id !== 'string') throw new Error('白板视频：工程编号无效。'); return canvasVoiceStatuses(canvasWorkspace(event.sender), id, data) }))
   ipcMain.handle('whiteboard:canvas-voice-generate', (event, id: unknown, revision: unknown, panelId: unknown) => safe(event, () => { if (typeof id !== 'string' || typeof revision !== 'string' || typeof panelId !== 'string') throw new Error('白板视频：工程编号无效。'); return generateCanvasVoice(canvasWorkspace(event.sender), id, revision, panelId) }))
   ipcMain.handle('whiteboard:canvas-voice-audio', (event, id: unknown, data: unknown, panelId: unknown) => safe(event, () => { if (typeof id !== 'string' || typeof panelId !== 'string') throw new Error('白板视频：工程编号无效。'); return previewCanvasVoice(canvasWorkspace(event.sender), id, data, panelId) }))
