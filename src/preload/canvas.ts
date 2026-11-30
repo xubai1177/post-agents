@@ -3,7 +3,9 @@ import type { CanvasWindowApi } from '../shared/whiteboard'
 
 window.addEventListener('DOMContentLoaded', () => { document.documentElement.dataset.windowPlatform = process.platform })
 const canvas: CanvasWindowApi = {
-  generateProject: topic => ipcRenderer.invoke('whiteboard:canvas-project-generate', topic),
+  cancelGeneration: () => ipcRenderer.invoke('whiteboard:canvas-generation-cancel'),
+  onGenerationProgress: callback => { const handler = (_event: Electron.IpcRendererEvent, value: import('../shared/whiteboard').CanvasGenerationProgress) => callback(value); ipcRenderer.on('whiteboard:canvas-generation-progress', handler); return () => ipcRenderer.removeListener('whiteboard:canvas-generation-progress', handler) },
+  generateProject: (topic, voice) => ipcRenderer.invoke('whiteboard:canvas-project-generate', topic, voice),
   listVoiceConfigs: () => ipcRenderer.invoke('whiteboard:canvas-voice-configs'),
   previewCloudVoice: (configId, speaker, text, speed) => ipcRenderer.invoke('whiteboard:canvas-voice-sample', configId, speaker, text, speed),
   movieStart: (id, revision, data, subtitles) => ipcRenderer.invoke('whiteboard:canvas-movie-start', id, revision, data, subtitles),

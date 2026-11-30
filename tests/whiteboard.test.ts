@@ -329,3 +329,13 @@ test('生成画布按当前配音字幕安排元素，旁白修改后回退手�
   const edited = buildCanvasPlaybackSchedule([{ ...panel, narration: '修改了。' }], voice)
   assert.equal(edited.ok && edited.panels[0].items[1].start, 1)
 })
+
+test('分镜校验和模型服务错误提供安全、可定位的提示', async () => {
+  const { StoryboardValidationError, parseStoryboard } = await import('../src/main/features/whiteboard/storyboard')
+  const { storyboardRequestError } = await import('../src/main/features/whiteboard/project')
+  assert.throws(() => parseStoryboard('invalid'), StoryboardValidationError)
+  assert.match(storyboardRequestError({ status: 401, message: 'secret' }).message, /认证失败/)
+  assert.match(storyboardRequestError({ status: 429 }).message, /额度/)
+  assert.match(storyboardRequestError({ code: 'ETIMEDOUT' }).message, /超时/)
+  assert.doesNotMatch(storyboardRequestError({ message: 'private secret' }).message, /secret/)
+})

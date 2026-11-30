@@ -27,8 +27,11 @@ export type LocalBackgroundGroup = '可爱手帐' | '木质纹理'
 export interface LocalBackgroundItem { group: LocalBackgroundGroup; filename: string; name: string; thumbnail: string }
 export interface CanvasImageUsage { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null; images: number | null }
 export interface CanvasAssetGeneration { asset: CanvasAsset; model: string; usage: CanvasImageUsage }
+export interface CanvasGenerationProgress { phase: 'storyboard' | 'images' | 'voice'; completed?: number; total?: number }
 export interface CanvasWindowApi {
-  generateProject: (topic: string) => Promise<Result<{ project: import('./canvas-project').CanvasProject; warnings: string[] }>>
+  cancelGeneration: () => Promise<Result<void>>
+  onGenerationProgress: (callback: (progress: CanvasGenerationProgress) => void) => () => void
+  generateProject: (topic: string, voice: import('./canvas-project').CanvasProjectData['voice']) => Promise<Result<{ project: import('./canvas-project').CanvasProject; warnings: string[] }>>
   listVoiceConfigs: () => Promise<Result<VoiceConfig[]>>
   previewCloudVoice: (configId: string, speaker: string, text: string, speed: number) => Promise<Result<string>>
   movieStart: (id: string, revision: string, data: import('./canvas-project').CanvasProjectData, subtitles: boolean) => Promise<Result<{ jobId: string; frames: number; media: import('./canvas-playback').CanvasPlaybackMedia } | null>>

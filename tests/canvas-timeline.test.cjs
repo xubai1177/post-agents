@@ -73,3 +73,26 @@ test('拖动排序可跨多个元素且不改变图层与时间参数', () => {
   assert.deepEqual(canvasTimeline(reordered).map(entry => entry.item.id), ['b', 'c', 'a'])
   assert.deepEqual(reordered.map(item => item.wait), [.2, .3, .4])
 })
+
+test('切换画布或增删元素时不复用不匹配的预览时间表', () => {
+  const { timelineForCanvas } = require(output)
+  const oldItems = [{ id: 'old', duration: 1 }], current = [{ id: 'new', duration: 2 }, { id: 'more', duration: 1 }]
+  const stale = canvasTimeline(oldItems)
+  assert.deepEqual(timelineForCanvas(current, stale), canvasTimeline(current))
+  const partial = canvasTimeline([{ id: 'new', duration: 2 }, { id: 'removed', duration: 1 }])
+  assert.deepEqual(timelineForCanvas(current, partial), canvasTimeline(current))
+  const schedule = canvasTimeline(current, new Map([['new', 4]]))
+  assert.equal(timelineForCanvas(current, schedule)[0].start, 4)
+  assert.deepEqual(timelineForCanvas([], stale), [])
+})
+
+test('相同预览帧不会被当作新的状态，时间或画布改变时可更新', () => {
+  const { sameCanvasPreviewFrame } = require(output)
+  const timing = [{ item: { id: 'a' }, start: 1, end: 2, previousEnd: 0 }]
+  const frame = { panelId: 'panel-a', time: 1, caption: '字幕', timing }
+  assert.equal(sameCanvasPreviewFrame(frame, { ...frame, timing: structuredClone(timing) }), true)
+  assert.equal(sameCanvasPreviewFrame(frame, { ...frame, panelId: 'panel-b' }), false)
+  assert.equal(sameCanvasPreviewFrame(frame, { ...frame, time: 2 }), false)
+  assert.equal(sameCanvasPreviewFrame(frame, { ...frame, timing: [{ ...timing[0], start: 1.5 }] }), false)
+  assert.equal(sameCanvasPreviewFrame(frame, null), false)
+})

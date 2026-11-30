@@ -1,48 +1,53 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, GripVertical, Minus, Pause, Play, Plus, RotateCcw } from 'lucide-react'
 import { Button } from '../components/ui/button'
-import { canvasTimeline, type CanvasTiming } from '../../../shared/canvas-timeline'
+import { canvasTimeline, buildCanvasPlaybackSchedule, type CanvasTiming } from '../../../shared/canvas-timeline'
 import type { CanvasProjectData } from '../../../shared/canvas-project'
 import type { CanvasPlaybackMedia } from '../../../shared/canvas-playback'
+import { nextCanvasPlaybackTime } from './canvas-audio-clock'
 
 type Item = CanvasProjectData['panels'][number]['items'][number]
-type Props = { projectId: string; revision: string; dirty: boolean; onBusy: (busy: boolean) => void; data: CanvasProjectData; activePanel: number; selected: string | null; disabled: boolean; refresh: number; resetSignal: number; onSelect: (id: string) => void; onFrame: (time: number | null, caption: string) => void; onChangeItem: (id: string, patch: { wait?: number; duration?: number }) => void; onMove: (id: string, delta: -1 | 1) => void; onReorder: (id: string, target: string) => void; label: (item: Item) => string }
+type Props = { projectId: string; revision: string; dirty: boolean; onBusy: (busy: boolean) => void; data: CanvasProjectData; activePanel: number; selected: string | null; disabled: boolean; refresh: number; resetSignal: number; onSelect: (id: string) => void; onFrame: (panelId: string, time: number | null, caption: string, timing?: CanvasTiming<Item>[]) => void; onChangeItem: (id: string, patch: { wait?: number; duration?: number }) => void; onMove: (id: string, delta: -1 | 1) => void; onReorder: (id: string, target: string) => void; label: (item: Item) => string }
 type Drag = { kind: 'move' | 'duration'; x: number; entry?: CanvasTiming<Item>; original: number }
 const bound = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n))
 const rounded = (n: number) => Math.round(n * 10) / 10
 
 export function CanvasTimelineEditor({ projectId, revision, dirty, onBusy, data, activePanel, selected, disabled, refresh, resetSignal, onSelect, onFrame, onChangeItem, onMove, onReorder, label }: Props) {
-  const panel = data.panels[activePanel], entries = useMemo(() => canvasTimeline(panel.items), [panel.items]), drawingEnd = entries.at(-1)?.end ?? 0
+  const panel = data.panels[activePanel]
   const [media, setMedia] = useState<CanvasPlaybackMedia | null>(null), [message, setMessage] = useState(''), [loading, setLoading] = useState(false)
   const [captionIndex, setCaptionIndex] = useState<number | null>(null), [captionStart, setCaptionStart] = useState(''), [captionEnd, setCaptionEnd] = useState(''), [captionSaving, setCaptionSaving] = useState(false), [captionRefresh, setCaptionRefresh] = useState(0)
   const [time, setTime] = useState(0), [playing, setPlaying] = useState(false), [engaged, setEngaged] = useState(false), [open, setOpen] = useState(true), [zoom, setZoom] = useState(64), [height, setHeight] = useState(150), [drag, setDrag] = useState<Drag | null>(null), [dragDelta, setDragDelta] = useState(0)
   const dragRef = useRef<Drag | null>(null)
-  const audio = useRef<HTMLAudioElement | null>(null), last = useRef<number | null>(null), content = useRef<HTMLDivElement>(null), heightDrag = useRef<{ y: number; height: number } | null>(null)
+  const audio = useRef<HTMLAudioElement | null>(null), audioSource = useRef<string | null>(null), timeRef = useRef(time), last = useRef<number | null>(null), content = useRef<HTMLDivElement>(null), heightDrag = useRef<{ y: number; height: number } | null>(null)
+  timeRef.current = time
   const signature = JSON.stringify([projectId, panel.id, panel.narration, data.voice, data.subtitles.enabled, refresh, captionRefresh])
   useEffect(() => {
-    let live = true; setMedia(null); setCaptionIndex(null); setMessage(''); setLoading(true); setPlaying(false); setTime(0); setEngaged(false); onFrame(null, '')
+    let live = true; setMedia(null); setCaptionIndex(null); setMessage(''); setLoading(true); setPlaying(false); setTime(0); setEngaged(false); onFrame(panel.id, null, '')
     const chosen = { ...data, panels: [panel], activePanel: 0 }
     void window.canvasApi.playbackMedia(projectId, chosen, data.subtitles.enabled).then(result => { if (!live) return; if (result.ok) { setMedia(result.value); if (result.value.silentPanels?.includes(panel.id)) setMessage('配音未生成或需要更新，当前无声预览。') } else setMessage(result.error) }).catch(() => { if (live) setMessage('无法读取本页配音，请重试。') }).finally(() => { if (live) setLoading(false) })
-    return () => { live = false; audio.current?.pause(); audio.current = null }
+    return () => { live = false; audio.current?.pause(); audio.current = null; audioSource.current = null }
   // Voice media depends on narration and voice settings; drawing timing is calculated locally.
   }, [signature])
   const clip = media?.media.find(value => value.panelId === panel.id), voiceDuration = media?.schedule.panels[0] ? media.schedule.panels[0].voiceEnd : 0
+  const entries = useMemo(() => { const voice = clip ? [{ panelId: panel.id, state: 'ready' as const, duration: voiceDuration, captions: clip.captions }] : []; const schedule = buildCanvasPlaybackSchedule([panel], voice, true); return schedule.ok ? schedule.panels[0].items as CanvasTiming<Item>[] : canvasTimeline(panel.items) }, [panel.id, panel.items, panel.narration, panel.cueNarration, panel.holdSeconds, clip, voiceDuration])
+  const drawingEnd = entries.at(-1)?.end ?? 0
   const holdStart = Math.max(drawingEnd, voiceDuration), duration = holdStart + panel.holdSeconds, width = Math.max(520, (Math.max(duration, 3) + 1) * zoom)
   const caption = data.subtitles.enabled ? clip?.captions.find(value => time >= value.start && time < value.start + value.duration)?.text ?? '' : ''
-  useEffect(() => { if (engaged) onFrame(time, caption) }, [time, caption, engaged, onFrame])
-  useEffect(() => { if (!playing || disabled) { last.current = null; return }; let id = 0; const tick = (now: number) => { if (last.current !== null) { const delta = (now - last.current) / 1000; setTime(value => Math.min(duration, value + delta)) }; last.current = now; id = requestAnimationFrame(tick) }; id = requestAnimationFrame(tick); return () => cancelAnimationFrame(id) }, [playing, disabled, duration])
+  useEffect(() => { if (engaged) onFrame(panel.id, time, caption, entries) }, [time, caption, engaged, onFrame, entries])
+  useEffect(() => { if (!playing || disabled) { last.current = null; return }; let id = 0; const tick = (now: number) => { if (last.current !== null) { const delta = (now - last.current) / 1000; setTime(value => nextCanvasPlaybackTime(value, delta, duration, voiceDuration, clip ? audio.current : null, Boolean(clip))) }; last.current = now; id = requestAnimationFrame(tick) }; id = requestAnimationFrame(tick); return () => cancelAnimationFrame(id) }, [playing, disabled, duration, voiceDuration, clip])
   useEffect(() => { if (playing && time >= duration) setPlaying(false) }, [time, duration, playing])
   useEffect(() => {
-    if (!playing || !clip || time >= voiceDuration) { audio.current?.pause(); return }
-    if (!audio.current || audio.current.src !== clip.audio) { audio.current?.pause(); audio.current = new Audio(clip.audio) }
-    const player = audio.current
-    if (Math.abs(player.currentTime - time) > .25) player.currentTime = time
-    if (player.paused) void player.play().catch(() => { setPlaying(false); setMessage('无法播放配音，请检查音频设备。') })
-  }, [playing, clip, time, voiceDuration])
+    if (!playing || !clip || timeRef.current >= voiceDuration) { audio.current?.pause(); return }
+    if (!audio.current || audioSource.current !== clip.audio) { audio.current?.pause(); audio.current = new Audio(clip.audio); audioSource.current = clip.audio }
+    const player = audio.current; let live = true
+    player.currentTime = timeRef.current
+    void player.play().catch(() => { if (live) { setPlaying(false); setMessage('无法播放配音，请检查音频设备。') } })
+    return () => { live = false; player.pause() }
+  }, [playing, clip, voiceDuration])
   useEffect(() => { if (disabled) setPlaying(false) }, [disabled])
-  useEffect(() => () => { audio.current?.pause(); onFrame(null, '') }, [])
+  useEffect(() => () => { audio.current?.pause(); onFrame(panel.id, null, '') }, [])
   const seek = (value: number) => { setPlaying(false); audio.current?.pause(); setEngaged(true); setTime(bound(value, 0, duration)) }
-  const reset = () => { setPlaying(false); setEngaged(false); setTime(0); onFrame(null, '') }
+  const reset = () => { setPlaying(false); setEngaged(false); setTime(0); onFrame(panel.id, null, '') }
   useEffect(() => { reset() }, [resetSignal])
   useEffect(() => { setTime(value => Math.min(value, duration)) }, [duration])
   const begin = (event: React.PointerEvent<HTMLButtonElement>, value: Drag) => { if (disabled) return; event.stopPropagation(); event.currentTarget.setPointerCapture(event.pointerId); dragRef.current = value; setDrag(value); setDragDelta(0); setPlaying(false) }
