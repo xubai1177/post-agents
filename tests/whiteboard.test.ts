@@ -368,7 +368,7 @@ test('生成画布按当前配音字幕安排元素，旁白修改后回退手�
 
 test('分镜校验和模型服务错误提供安全、可定位的提示', async () => {
   const { StoryboardValidationError, parseStoryboard } = await import('../src/main/features/whiteboard/storyboard')
-  const { storyboardRequestError } = await import('../src/main/features/whiteboard/project')
+  const { storyboardRequestError } = await import('../src/main/features/whiteboard/storyboard-generation')
   assert.throws(() => parseStoryboard('invalid'), StoryboardValidationError)
   assert.match(storyboardRequestError({ status: 401, message: 'secret' }).message, /认证失败/)
   assert.match(storyboardRequestError({ status: 429 }).message, /额度/)

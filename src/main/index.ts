@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Menu, type MenuItemConstructorOptions } from 'electron'
+import { app, BrowserWindow, Menu, type MenuItemConstructorOptions } from 'electron'
 import type { WorkspaceMenuAction } from '../shared/workspace'
 import { join } from 'node:path'
 import { registerSettings } from './ipc/settings-ipc'
@@ -6,9 +6,7 @@ import { registerDrafts } from './ipc/drafts-ipc'
 import { registerTopics } from './ipc/topics-ipc'
 import { registerDiscovery } from './ipc/discovery-ipc'
 import { registerWhiteboard } from './ipc/whiteboard-ipc'
-import { cancelAllRenders } from './features/whiteboard/project'
 import { isCanvasWindow } from './features/whiteboard/canvas-window'
-import { isVideoWindow, videoWindowIsBusy } from './features/whiteboard/video-window'
 import { registerImages } from './ipc/images-ipc'
 import { registerUpdates } from './features/updates/updates'
 import { registerWorkspace } from './ipc/workspace-ipc'
@@ -73,7 +71,7 @@ app.whenReady().then(() => {
   registerUpdates()
   const workspaceAction = (action: WorkspaceMenuAction) => {
     const focused = BrowserWindow.getFocusedWindow()
-    const isWorkbench = (candidate: BrowserWindow) => !isCanvasWindow(candidate.webContents) && !isVideoWindow(candidate.webContents)
+    const isWorkbench = (candidate: BrowserWindow) => !isCanvasWindow(candidate.webContents)
     const window = focused && isWorkbench(focused) ? focused : BrowserWindow.getAllWindows().find(candidate => candidate.isVisible() && isWorkbench(candidate))
     if (window && !window.isDestroyed()) window.webContents.send('workspace:menu-action', action)
   }
@@ -99,11 +97,6 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (!BrowserWindow.getAllWindows().some(window => window.isVisible())) createWindow()
   })
-})
-
-app.on('before-quit', event => {
-  if (videoWindowIsBusy()) { event.preventDefault(); void dialog.showMessageBox({ type: 'info', buttons: ['继续处理'], message: '白板视频正在处理，请完成或取消后再退出应用。' }); return }
-  cancelAllRenders()
 })
 
 app.on('window-all-closed', () => {

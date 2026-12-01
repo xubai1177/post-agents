@@ -1,6 +1,6 @@
 {
   "name": "post-agents-app",
-  "version": "0.0.13",
+  "version": "0.0.14",
   "private": true,
   "description": "灵稿 AI 内容创作工作台",
   "main": "./out/main/index.js",
@@ -10,11 +10,7 @@
     "build": "npm run typecheck && electron-vite build && node scripts/prepare-ffmpeg.cjs",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "node scripts/test.cjs",
-    "test:whiteboard-ffmpeg": "node scripts/test-whiteboard-ffmpeg.cjs",
-    "test:whiteboard-project": "node scripts/test-whiteboard-project.cjs",
-    "test:whiteboard-local-voice": "node scripts/test-whiteboard-local-voice.cjs",
-    "test:whiteboard-svg": "electron tests/whiteboard-svg.electron.cjs",
-    "test:whiteboard-window": "node scripts/test-whiteboard-window.cjs"
+    "test:whiteboard-local-voice": "node scripts/test-whiteboard-local-voice.cjs"
   },
   "dependencies": {
     "@blocknote/core": "^0.57.0",
@@ -25,6 +21,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "electron-updater": "6.8.11",
+    "leafer-ui": "^2.3.4",
     "lucide-react": "^1.76.0",
     "radix-ui": "^1.8.1",
     "react": "^19.1.1",

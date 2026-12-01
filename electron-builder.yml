@@ -15,12 +15,6 @@ mac:
   extraResources:
     - from: licenses/whiteboard
       to: licenses/whiteboard
-    - from: scripts/whiteboard-svg-render.html
-      to: whiteboard-svg-render.html
-    - from: scripts/whiteboard-rough.js
-      to: whiteboard-rough.js
-    - from: scripts/whiteboard-font.ttf
-      to: whiteboard-font.ttf
     - from: .cache/ffmpeg/ffmpeg
       to: ffmpeg
     - from: .cache/ffmpeg/source.tar.xz

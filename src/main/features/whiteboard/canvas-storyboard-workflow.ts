@@ -1,7 +1,7 @@
 import { ChatOpenAI } from '@langchain/openai'
 import { HumanMessage, SystemMessage } from '@langchain/core/messages'
 import { getRuntimeSettings } from '../settings/settings'
-import { generateStoryboard, storyboardRequestError } from './project'
+import { generateStoryboard, storyboardRequestError } from './storyboard-generation'
 import { validateStoryboard } from './storyboard'
 import { storyboardContext } from './prompts/workflow'
 import { saveGenerationRecord, type CanvasGenerationRecord } from './canvas-generation-record'
