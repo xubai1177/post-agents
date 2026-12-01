@@ -24,9 +24,9 @@ function signature(text: string, voice: CanvasProjectData['voice'], config: Conf
   return createHash('sha256').update(JSON.stringify([text, voice.mode, voice.speed, voice.mode === 'cloud' ? voice.speaker : '', config?.cacheId ?? '', config?.provider ?? ''])).digest('hex')
 }
 type RecordFile = { signature: string; audio: string; duration: number; captions?: { text: string; start: number; duration: number }[]; captionIssue?: string }
-async function record(dir: string, id: string): Promise<RecordFile | null> {
+async function record(dir: string, id: string, digest?: string): Promise<RecordFile | null> {
   try {
-    const path = join(dir, `${id}.json`), info = await lstat(path)
+    const path = join(dir, digest ? `${id}-${digest}.json` : `${id}.json`), info = await lstat(path)
     if (!info.isFile() || info.isSymbolicLink() || info.size > 200_000) throw new Error('invalid')
     const data: unknown = JSON.parse(await readFile(path, 'utf8'))
     if (!data || typeof data !== 'object' || !('signature' in data) || typeof data.signature !== 'string' || !/^[a-f0-9]{64}$/.test(data.signature) || !('audio' in data) || typeof data.audio !== 'string' || !/^[a-f0-9-]{36}\.wav$/i.test(data.audio) || !('duration' in data) || typeof data.duration !== 'number' || !Number.isFinite(data.duration) || data.duration <= 0) throw new Error('invalid')
@@ -37,6 +37,9 @@ async function record(dir: string, id: string): Promise<RecordFile | null> {
     return { signature: data.signature, audio: data.audio, duration: data.duration, captions, captionIssue: 'captionIssue' in data && typeof data.captionIssue === 'string' ? data.captionIssue.slice(0, 500) : undefined }
   } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw new Error('白板视频：配音文件损坏，请重新生成。') }
 }
+async function matchingRecord(dir: string, id: string, digest: string): Promise<RecordFile | null> {
+  return await record(dir, id, digest) ?? await record(dir, id)
+}
 export async function canvasVoiceStatuses(root: string, id: string, input: unknown): Promise<CanvasVoiceStatus[]> {
   const data = canvasVoiceSnapshotSchema.parse(input); await loadCanvasProject(root, id)
   const dir = await folder(root, id); let config: Config = null, unavailable = false
@@ -44,7 +47,7 @@ export async function canvasVoiceStatuses(root: string, id: string, input: unkno
   return Promise.all(data.panels.map(async panel => {
     if (!panel.narration.trim()) return { panelId: panel.id, state: 'empty' as const }
     let saved: RecordFile | null
-    try { saved = await record(dir, panel.id) } catch { return { panelId: panel.id, state: 'missing' as const } }
+    try { saved = unavailable ? await record(dir, panel.id) : await matchingRecord(dir, panel.id, signature(panel.narration, data.voice, config)) } catch { return { panelId: panel.id, state: 'missing' as const } }
     if (!saved) return { panelId: panel.id, state: 'missing' as const }
     if (unavailable) return { panelId: panel.id, state: 'unavailable' as const }
     if (saved.signature !== signature(panel.narration, data.voice, config)) return { panelId: panel.id, state: 'stale' as const }
@@ -64,19 +67,21 @@ export function splitCanvasNarration(text: string): string[] {
   if (part.trim()) result.push(part.trim())
   return result
 }
-export async function generateCanvasVoice(root: string, id: string, revision: string, panelId: string, localSynthesis: typeof synthesizeLocalVoice = synthesizeLocalVoice): Promise<void> {
+export async function generateCanvasVoice(root: string, id: string, revision: string, panelId: string, localSynthesis: typeof synthesizeLocalVoice = synthesizeLocalVoice, input?: unknown): Promise<void> {
   if (!uuid.test(panelId) || !/^[a-f0-9]{64}$/.test(revision)) throw new Error('白板视频：画布或工程版本无效。')
   const lock = `${root}:${id}`; if (running.has(lock)) throw new Error('白板视频：配音正在生成，请稍后重试。'); running.add(lock)
   let temp = ''
   try {
     const project = await loadCanvasProject(root, id); if (project.revision !== revision) throw new Error('白板视频：工程已在外部修改，请重新打开后再生成。')
-    const panel = project.panels.find(item => item.id === panelId); if (!panel?.narration.trim()) throw new Error('白板视频：请先输入旁白。')
-    const config = await configFor(project.voice), dir = await folder(root, id), digest = signature(panel.narration, project.voice, config)
+    const draft = input === undefined ? null : canvasVoiceSnapshotSchema.parse(input)
+    const panel = (draft ?? project).panels.find(item => item.id === panelId); if (!panel?.narration.trim()) throw new Error('白板视频：请先输入旁白。')
+    const voice = draft?.voice ?? project.voice
+    const config = await configFor(voice), dir = await folder(root, id), digest = signature(panel.narration, voice, config)
     temp = join(dir, `build-${randomUUID()}`); await mkdir(temp, { mode: 0o700 })
     const text = panel.narration.replace(/[\r\n\t]+/g, ' ').trim()
     const segments: { text: string; audioPath: string }[] = []
     for (const [index, part] of splitCanvasNarration(text).entries()) {
-      const sound = config ? await synthesizeVolcengine(config.provider, part, project.voice.speaker, project.voice.speed, new AbortController().signal, fetch, async () => config.key, config.url) : await localSynthesis(part, project.voice.speed, temp, new AbortController().signal)
+      const sound = config ? await synthesizeVolcengine(config.provider, part, voice.speaker, voice.speed, new AbortController().signal, fetch, async () => config.key, config.url) : await localSynthesis(part, voice.speed, temp, new AbortController().signal)
       const audioPath = join(temp, `voice-${index}.wav`)
       await writeFile(audioPath, sound, { flag: 'wx', mode: 0o600 })
       segments.push({ text: part, audioPath })
@@ -87,11 +92,13 @@ export async function generateCanvasVoice(root: string, id: string, revision: st
     const captions = timeline.segments.map(({ text, start, duration }) => ({ text, start, duration }))
     await withCanvasProjectLock(root, id, async () => {
       if ((await loadCanvasProject(root, id)).revision !== revision) throw new Error('白板视频：生成期间工程已修改，请重新打开后重试。')
-      if (signature(panel.narration, project.voice, await configFor(project.voice)) !== digest) throw new Error('白板视频：语音配置已改变，请重新生成。')
-      const previous = await record(dir, panelId).catch(() => null), audio = `${randomUUID()}.wav`, audioPath = join(dir, audio), indexTemp = join(temp, 'index.json')
+      if (signature(panel.narration, voice, await configFor(voice)) !== digest) throw new Error('白板视频：语音配置已改变，请重新生成。')
+      const supersededDraft = draft ? null : await record(dir, panelId, digest).catch(() => null)
+      const previous = await record(dir, panelId, draft ? digest : undefined).catch(() => null), audio = `${randomUUID()}.wav`, audioPath = join(dir, audio), indexTemp = join(temp, 'index.json')
       await writeFile(indexTemp, JSON.stringify({ signature: digest, audio, duration, captions }), { flag: 'wx', mode: 0o600 })
       await rename(timeline.audioPath, audioPath)
-      try { await rename(indexTemp, join(dir, `${panelId}.json`)) } catch (error) { await rm(audioPath, { force: true }); throw error }
+      try { await rename(indexTemp, join(dir, draft ? `${panelId}-${digest}.json` : `${panelId}.json`)) } catch (error) { await rm(audioPath, { force: true }); throw error }
+      if (supersededDraft) await rm(join(dir, `${panelId}-${digest}.json`), { force: true }).then(async () => { if (supersededDraft.audio !== previous?.audio) await rm(join(dir, supersededDraft.audio), { force: true }) }).catch(() => {})
       if (previous && previous.audio !== audio) await rm(join(dir, previous.audio), { force: true }).catch(() => {})
     })
   } finally { if (temp) await rm(temp, { recursive: true, force: true }); running.delete(lock) }
@@ -100,7 +107,9 @@ export async function previewCanvasVoice(root: string, id: string, input: unknow
   if (!uuid.test(panelId)) throw new Error('白板视频：画布编号无效。')
   const states = await canvasVoiceStatuses(root, id, input), state = states.find(item => item.panelId === panelId)
   if (state?.state !== 'ready') throw new Error('白板视频：配音尚未生成或需要更新。')
-  const dir = await folder(root, id), saved = await record(dir, panelId); if (!saved) throw new Error('白板视频：配音文件不存在，请重新生成。')
+  const data = canvasVoiceSnapshotSchema.parse(input), panel = data.panels.find(item => item.id === panelId)
+  if (!panel) throw new Error('白板视频：画布不存在。')
+  const dir = await folder(root, id), saved = await matchingRecord(dir, panelId, signature(panel.narration, data.voice, await configFor(data.voice))); if (!saved) throw new Error('白板视频：配音文件不存在，请重新生成。')
   return `data:audio/wav;base64,${(await readFile(join(dir, saved.audio))).toString('base64')}`
 }
 
@@ -123,7 +132,7 @@ export async function canvasPlaybackMedia(root: string, id: string, input: unkno
   const media: { panelId: string; audio: string; captions: { text: string; start: number; duration: number }[] }[] = []
   for (const panel of data.panels) {
     if (!panel.narration.trim() || !ready.has(panel.id)) continue
-    const saved = await record(dir, panel.id)
+    const saved = await matchingRecord(dir, panel.id, signature(panel.narration, data.voice, config))
     if (!saved) throw new Error(`白板视频：${panel.name}的配音不存在，请重新生成。`)
     if (saved.signature !== signature(panel.narration, data.voice, config)) throw new Error(`白板视频：${panel.name}的配音已改变，请重新生成。`)
     if (subtitles && !saved.captions?.length) throw new Error(`白板视频：${panel.name}的配音缺少字幕时间，请重新生成配音或关闭字幕后预览。`)
@@ -142,7 +151,7 @@ export async function updateCanvasCaptionTimes(root: string, id: string, revisio
     if (project.revision !== revision) throw new Error('白板视频：工程已更改，请重新打开后调整字幕。')
     const panel = project.panels.find(item => item.id === panelId)
     if (!panel) throw new Error('白板视频：画布不存在。')
-    const dir = await folder(root, id), saved = await record(dir, panelId)
+    const dir = await folder(root, id), digest = signature(panel.narration, project.voice, await configFor(project.voice)), draftRecord = await record(dir, panelId, digest), saved = draftRecord ?? await record(dir, panelId)
     if (!saved || !saved.captions || saved.signature !== signature(panel.narration, project.voice, await configFor(project.voice))) throw new Error('白板视频：配音已改变，请刷新后重新调整字幕。')
     if (JSON.stringify(saved.captions) !== JSON.stringify(expected)) throw new Error('白板视频：字幕已改变，请刷新后重新调整。')
     let end = 0
@@ -152,6 +161,6 @@ export async function updateCanvasCaptionTimes(root: string, id: string, revisio
       return { text: item.text, start: item.start, duration: item.duration }
     })
     const temp = join(dir, `.caption-${randomUUID()}.json`)
-    try { await writeFile(temp, JSON.stringify({ signature: saved.signature, audio: saved.audio, duration: saved.duration, captions }), { flag: 'wx', mode: 0o600 }); await rename(temp, join(dir, `${panelId}.json`)) } finally { await rm(temp, { force: true }).catch(() => {}) }
+    try { await writeFile(temp, JSON.stringify({ signature: saved.signature, audio: saved.audio, duration: saved.duration, captions }), { flag: 'wx', mode: 0o600 }); await rename(temp, join(dir, draftRecord ? `${panelId}-${digest}.json` : `${panelId}.json`)) } finally { await rm(temp, { force: true }).catch(() => {}) }
   })
 }

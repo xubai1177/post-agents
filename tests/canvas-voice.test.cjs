@@ -127,3 +127,25 @@ test('缺失或过期配音时允许无声时间表，严格模式仍要求有�
     assert.equal(stale.media.length, 0)
   } finally { await rm(root, { recursive: true, force: true }) }
 })
+
+test('未保存旁白和新画布可生成配音，旧版本配音仍可恢复', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-draft-voice-'))
+  try {
+    const project = await api.saveCanvasProject(root, null, null, input())
+    const first = project.panels[0]
+    await api.generateCanvasVoice(root, project.id, project.revision, first.id, async () => wav())
+    const draftPanel = { id: randomUUID(), narration: '新画布的旁白。' }
+    const snapshot = { voice: { ...project.voice, speed: 1.2 }, panels: [{ id: first.id, narration: '尚未保存的新旁白。' }, draftPanel] }
+    const spoken = []
+    await api.generateCanvasVoice(root, project.id, project.revision, first.id, async text => { spoken.push(text); return wav() }, snapshot)
+    await api.generateCanvasVoice(root, project.id, project.revision, draftPanel.id, async text => { spoken.push(text); return wav() }, snapshot)
+    assert.deepEqual(spoken, ['尚未保存的新旁白。', '新画布的旁白。'])
+    assert.deepEqual((await api.canvasVoiceStatuses(root, project.id, snapshot)).map(status => status.state), ['ready', 'ready'])
+    assert.equal((await api.canvasVoiceStatuses(root, project.id, project))[0].state, 'ready')
+    assert.match(await api.previewCanvasVoice(root, project.id, snapshot, first.id), /^data:audio\/wav;base64,/)
+    assert.equal((await api.loadCanvasProject(root, project.id)).panels[0].narration, first.narration)
+    await assert.rejects(api.generateCanvasVoice(root, project.id, '0'.repeat(64), first.id, async () => wav(), snapshot), /外部修改/)
+    await assert.rejects(api.generateCanvasVoice(root, project.id, project.revision, first.id, async () => { throw new Error('模拟失败') }, snapshot), /模拟失败/)
+    assert.equal((await api.canvasVoiceStatuses(root, project.id, snapshot))[0].state, 'ready')
+  } finally { await rm(root, { recursive: true, force: true }) }
+})

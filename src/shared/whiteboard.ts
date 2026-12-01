@@ -27,11 +27,19 @@ export type LocalBackgroundGroup = '可爱手帐' | '木质纹理'
 export interface LocalBackgroundItem { group: LocalBackgroundGroup; filename: string; name: string; thumbnail: string }
 export interface CanvasImageUsage { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null; images: number | null }
 export interface CanvasAssetGeneration { asset: CanvasAsset; model: string; usage: CanvasImageUsage }
-export interface CanvasGenerationProgress { phase: 'storyboard' | 'images' | 'voice'; completed?: number; total?: number }
+export interface CanvasGenerationProgress { phase: 'analysis' | 'narration' | 'storyboard' | 'review' | 'images' | 'voice'; completed?: number; total?: number }
+export interface CanvasGenerationRecordView {
+  id: string; topic: string; status: 'running' | 'failed' | 'stopped' | 'interrupted' | 'complete'; stage: CanvasGenerationProgress['phase'] | 'canvas' | 'complete'; analysis: string | null; narration: string | null; storyboard: Storyboard | null; review: string | null; warnings: string[]; projectId: string | null; targetProjectId: string | null; projectAvailable: boolean; generationConfig: import('./whiteboard-generation').WhiteboardGenerationConfig; updatedAt: string; error: string | null
+  calls: { stage: 'analysis' | 'narration' | 'storyboard' | 'review'; status: 'running' | 'success' | 'failed' | 'interrupted'; model: string; inputTokens: number | null; outputTokens: number | null; totalTokens: number | null }[]
+}
 export interface CanvasWindowApi {
+  listFonts: () => Promise<Result<string[]>>
   cancelGeneration: () => Promise<Result<void>>
   onGenerationProgress: (callback: (progress: CanvasGenerationProgress) => void) => () => void
-  generateProject: (topic: string, voice: import('./canvas-project').CanvasProjectData['voice']) => Promise<Result<{ project: import('./canvas-project').CanvasProject; warnings: string[] }>>
+  generateProject: (topic: string, voice: import('./canvas-project').CanvasProjectData['voice'], target: { id: string; revision: string }) => Promise<Result<{ project: import('./canvas-project').CanvasProject; warnings: string[] }>>
+  listGenerationRecords: () => Promise<Result<CanvasGenerationRecordView[]>>
+  resumeGeneration: (id: string) => Promise<Result<{ project: import('./canvas-project').CanvasProject; warnings: string[] }>>
+  generateFromNarration: (id: string, narration: string) => Promise<Result<{ project: import('./canvas-project').CanvasProject; warnings: string[] }>>
   listVoiceConfigs: () => Promise<Result<VoiceConfig[]>>
   previewCloudVoice: (configId: string, speaker: string, text: string, speed: number) => Promise<Result<string>>
   movieStart: (id: string, revision: string, data: import('./canvas-project').CanvasProjectData, subtitles: boolean) => Promise<Result<{ jobId: string; frames: number; media: import('./canvas-playback').CanvasPlaybackMedia } | null>>
@@ -43,7 +51,7 @@ export interface CanvasWindowApi {
   playbackMedia: (id: string, data: import('./canvas-project').CanvasProjectData, subtitles: boolean) => Promise<Result<import('./canvas-playback').CanvasPlaybackMedia>>
   playbackSchedule: (id: string, data: import('./canvas-project').CanvasProjectData) => Promise<Result<import('./canvas-timeline').CanvasPlaybackSchedule>>
   voiceStatuses: (id: string, data: import('./canvas-project').CanvasVoiceSnapshot) => Promise<Result<import('./canvas-project').CanvasVoiceStatus[]>>
-  generateVoice: (id: string, revision: string, panelId: string) => Promise<Result<void>>
+  generateVoice: (id: string, revision: string, panelId: string, snapshot?: import('./canvas-project').CanvasVoiceSnapshot) => Promise<Result<void>>
   previewVoice: (id: string, data: import('./canvas-project').CanvasVoiceSnapshot, panelId: string) => Promise<Result<string>>
   listProjects: () => Promise<Result<import('./canvas-project').CanvasProjectSummary[]>>
   loadProject: (id: string) => Promise<Result<import('./canvas-project').CanvasProject>>

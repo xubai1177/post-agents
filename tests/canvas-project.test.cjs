@@ -87,3 +87,40 @@ test('字幕样式兼容旧工程，设置保存后可恢复并校验范围', as
     await assert.rejects(store.saveCanvasProject(root, saved.id, saved.revision, { ...legacy, subtitles: { ...subtitles, bottom: 41 } }))
   } finally { await rm(root, { recursive: true, force: true }) }
 })
+
+test('预留工程编号创建失败后可恢复，重复创建不会覆盖已有画布', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-reserved-project-'))
+  try {
+    const id = randomUUID(), first = await store.saveCanvasProject(root, null, null, data(), id)
+    assert.equal(first.id, id)
+    await assert.rejects(store.saveCanvasProject(root, null, null, { ...data(), name: '不可覆盖' }, id))
+    assert.equal((await store.loadCanvasProject(root, id)).name, '测试工程')
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('旧工程获得默认提示词，工程之间的生成配置独立保存', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-generation-config-'))
+  try {
+    const one = await store.saveCanvasProject(root, null, null, data())
+    const two = await store.saveCanvasProject(root, null, null, data())
+    assert.ok(one.generationConfig.analysis.includes('内容策划'))
+    const updated = await store.saveCanvasProject(root, one.id, one.revision, { ...one, generationConfig: { ...one.generationConfig, analysis: '面向孩子讲解' } })
+    assert.equal((await store.loadCanvasProject(root, updated.id)).generationConfig.analysis, '面向孩子讲解')
+    assert.notEqual((await store.loadCanvasProject(root, two.id)).generationConfig.analysis, '面向孩子讲解')
+    await assert.rejects(store.saveCanvasProject(root, updated.id, updated.revision, { ...updated, generationConfig: { ...updated.generationConfig, analysis: '  ' } }))
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('文字字体与排版属性保存后恢复，并校验取值', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-project-text-'))
+  try {
+    const input = data(), item = input.panels[0].items[0]
+    Object.assign(item, { fontFamily: '思源黑体', fontWeight: 'bold', lineHeight: 1.6, textAlign: 'right', fontItalic: true, underline: true, strikethrough: true, verticalText: true, letterSpacing: 4, listStyle: 'bullet', highlightColor: '#fff09a' })
+    const saved = await store.saveCanvasProject(root, null, null, input)
+    const restored = (await store.loadCanvasProject(root, saved.id)).panels[0].items[0]
+    assert.deepEqual([restored.fontFamily, restored.fontWeight, restored.lineHeight, restored.textAlign], ['思源黑体', 'bold', 1.6, 'right'])
+    assert.deepEqual([restored.fontItalic, restored.underline, restored.strikethrough, restored.verticalText, restored.letterSpacing, restored.listStyle, restored.highlightColor], [true, true, true, true, 4, 'bullet', '#fff09a'])
+    item.lineHeight = 4
+    await assert.rejects(store.saveCanvasProject(root, saved.id, saved.revision, input))
+  } finally { await rm(root, { recursive: true, force: true }) }
+})

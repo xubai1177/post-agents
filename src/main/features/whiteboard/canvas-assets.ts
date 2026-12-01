@@ -4,6 +4,7 @@ import { requestImageWithUsage } from '../../infrastructure/image-provider'
 import { removeWhiteBorder } from './sticker-background'
 import type { CanvasAsset, CanvasImageUsage } from '../../../shared/whiteboard'
 import { canvasImageUsage, isSafeCanvasImage } from './canvas-validation'
+import { canvasImagePrompt } from './prompts/image'
 
 export function decodeCanvasAsset(bytes: Buffer, name: string, removeBackground = false): CanvasAsset {
   if (!isSafeCanvasImage(bytes)) throw new Error('白板视频：图片格式无效或超过 15 MB，请选择 PNG、JPG 或 WebP。')
@@ -19,7 +20,7 @@ export async function generateCanvasAsset(description: string, purpose: 'sticker
   if (!description.trim() || description.length > 300 || /[\u0000-\u0008]/.test(description)) throw new Error('白板视频：请输入不超过 300 字的素材描述。')
   const config = await getImageSettings()
   if (!config.apiKey || !config.apiUrl || !config.model) throw new Error('白板视频：请先在设置中配置图片模型。')
-  const prompt = purpose === 'background' ? `白板动画背景：${description.trim()}。${ratio === 'vertical' ? '竖屏 9:16' : '横屏 16:9'}构图，浅色低对比度，为前景文字和插画留出充足空间，不要文字、边框或水印。` : `白板动画贴纸：${description.trim()}。手绘黑色线条，少量柔和色彩，单个主体，纯白背景，不要文字、边框或水印。`
+  const prompt = canvasImagePrompt(description.trim(), purpose, ratio)
   const result = await requestImageWithUsage(config, prompt)
   return { asset: decodeCanvasAsset(result.bytes, description.trim(), purpose === 'sticker'), model: config.model, usage: canvasImageUsage(result.usage) }
 }

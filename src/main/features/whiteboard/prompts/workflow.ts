@@ -1,0 +1,1 @@
+export function storyboardContext(analysis: string, narration: string): string { return `以下是已经生成的内容策划和讲解稿。请以讲解稿为主拆解场景，尽量保留讲解内容和重要细节；每个场景的文字、图形、关系和图片应解释对应讲解，不要只把关键词配装饰。必要时增加场景，但不得编造事实。\n内容策划：\n${analysis}\n讲解稿：\n${narration}` }

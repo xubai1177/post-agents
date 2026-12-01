@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { link, lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { canvasProjectDataSchema, type CanvasProject, type CanvasProjectSummary } from '../../../shared/canvas-project'
 
@@ -35,8 +35,9 @@ export async function listCanvasProjects(root: string): Promise<CanvasProjectSum
   return records.filter((p): p is CanvasProjectSummary => p !== null).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 }
 export async function loadCanvasProject(root: string, id: string): Promise<CanvasProject> { return loadFrom(await directory(root), id) }
-export async function saveCanvasProject(root: string, id: string | null, revision: string | null, input: unknown): Promise<CanvasProject> {
-  const data = canvasProjectDataSchema.parse(input), dir = await directory(root), projectId = id ?? randomUUID(), key = join(dir, projectId)
+export async function saveCanvasProject(root: string, id: string | null, revision: string | null, input: unknown, creationId?: string): Promise<CanvasProject> {
+  const data = canvasProjectDataSchema.parse(input), dir = await directory(root), projectId = id ?? creationId ?? randomUUID(), key = join(dir, projectId)
+  if (id !== null && creationId !== undefined) throw new Error('白板视频：工程编号无效。')
   if (!uuid.test(projectId) || (id !== null && (typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)))) throw new Error('白板视频：工程编号无效。')
   if (locks.has(key)) throw new Error('白板视频：工程正在保存，请稍后重试。')
   locks.add(key)
@@ -48,7 +49,8 @@ export async function saveCanvasProject(root: string, id: string | null, revisio
     if (Buffer.byteLength(serialized) > 100_000_000) throw new Error('白板视频：工程超过 100 MB，请减少素材后重试。')
     temp = join(dir, `.${randomUUID()}.tmp`)
     await writeFile(temp, serialized, { flag: 'wx', mode: 0o600 })
-    await rename(temp, join(dir, `${projectId}.json`)); temp = ''
+    if (id === null && creationId !== undefined) { await link(temp, join(dir, `${projectId}.json`)); await unlink(temp); temp = '' }
+    else { await rename(temp, join(dir, `${projectId}.json`)); temp = '' }
     return { ...project, revision: createHash('sha256').update(serialized).digest('hex') }
   } finally { if (temp) await unlink(temp).catch(() => {}); locks.delete(key) }
 }

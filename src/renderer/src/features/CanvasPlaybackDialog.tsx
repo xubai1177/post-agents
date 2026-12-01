@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '../components/ui/button'
+import { useMessage } from '../components/MessageProvider'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog'
 import { playbackPage, type CanvasPlaybackMedia } from '../../../shared/canvas-playback'
 import type { CanvasProjectData } from '../../../shared/canvas-project'
 import { drawCaption } from './canvas-subtitles'
+import { loadCanvasFonts } from './canvas-free-fonts'
 
 type Props = { open: boolean; onOpenChange: (open: boolean) => void; projectId: string; revision: string; data: CanvasProjectData; dirty: boolean; scope: 'current' | 'all'; autoExport: boolean; images: Map<string, HTMLImageElement>; paint: (canvas: HTMLCanvasElement, panel: CanvasProjectData['panels'][number], time: number, schedule?: { item: { id: string }; start: number; end: number; previousEnd: number }[]) => void; onBusy: (busy: boolean) => void }
 export function CanvasPlaybackDialog({ open, onOpenChange, projectId, revision, data, dirty, scope, autoExport, images, paint, onBusy }: Props) {
+  const showMessage = useMessage()
   const subtitles = data.subtitles.enabled
   const [media, setMedia] = useState<CanvasPlaybackMedia | null>(null), [error, setError] = useState(''), [loading, setLoading] = useState(false)
   const [time, setTime] = useState(0), [playing, setPlaying] = useState(false), [exporting, setExporting] = useState(false), [finishing, setFinishing] = useState(false), [progress, setProgress] = useState(''), [saved, setSaved] = useState('')
+  useEffect(() => { if (error) showMessage(error, true) }, [error, showMessage])
+  useEffect(() => { if (saved) showMessage(`视频已保存：${saved}`) }, [saved, showMessage])
+  useEffect(() => { if (media?.silentPanels?.length) showMessage(`部分画布配音未生成或需要更新：${media.silentPanels.map(id => snapshot.current.panels.find(panel => panel.id === id)?.name ?? '画布').join('、')}。`, true) }, [media, showMessage])
   const canvas = useRef<HTMLCanvasElement>(null), audio = useRef<HTMLAudioElement | null>(null), currentAudio = useRef(''), clock = useRef<number | null>(null), cancel = useRef(false), job = useRef<string | null>(null), fetchId = useRef(0), autoStarted = useRef(false)
   const snapshot = useRef(data), active = useRef(data.activePanel), startScope = useRef(scope)
   useEffect(() => { if (!open) autoStarted.current = false; if (open) { snapshot.current = structuredClone(data); active.current = data.activePanel; startScope.current = scope; setTime(0); setPlaying(false); setSaved('') } }, [open])
@@ -17,7 +23,7 @@ export function CanvasPlaybackDialog({ open, onOpenChange, projectId, revision, 
     if (!open) return
     const serial = ++fetchId.current; setMedia(null); setError(''); setLoading(true)
     const value = snapshot.current, chosen = startScope.current === 'current' ? { ...value, panels: [value.panels[active.current]], activePanel: 0 } : value
-    void window.canvasApi.playbackMedia(projectId, chosen, subtitles).then(result => { if (serial !== fetchId.current) return; if (result.ok) setMedia(result.value); else setError(result.error) }).catch(() => { if (serial === fetchId.current) setError('无法准备预览，请重试。') }).finally(() => { if (serial === fetchId.current) setLoading(false) })
+    void Promise.all([window.canvasApi.playbackMedia(projectId, chosen, subtitles), loadCanvasFonts(chosen.panels.flatMap(panel => panel.items))]).then(([result]) => { if (serial !== fetchId.current) return; if (result.ok) setMedia(result.value); else setError(result.error) }).catch(() => { if (serial === fetchId.current) setError('无法准备预览，请重试。') }).finally(() => { if (serial === fetchId.current) setLoading(false) })
     return () => { fetchId.current++ }
   }, [open, projectId, subtitles])
   useEffect(() => { if (!playing || !media) { clock.current = null; return }; let frame = 0; const tick = (now: number) => { if (clock.current !== null) { const delta = (now - clock.current) / 1000; setTime(value => Math.min(media.schedule.duration, value + delta)) }; clock.current = now; frame = requestAnimationFrame(tick) }; frame = requestAnimationFrame(tick); return () => cancelAnimationFrame(frame) }, [playing, media])
@@ -52,7 +58,7 @@ export function CanvasPlaybackDialog({ open, onOpenChange, projectId, revision, 
       if (!started.value) { setProgress(''); return }
       const { jobId, frames, media: exportMedia } = started.value; job.current = jobId
       if (cancel.current) return
-      await Promise.all([...images.values()].map(image => image.decode()))
+      await Promise.all([loadCanvasFonts(snapshot.current.panels.flatMap(panel => panel.items)), ...[...images.values()].map(image => image.decode())])
       const frameCanvas = document.createElement('canvas')
       for (let index = 0; index < frames; index++) {
         if (cancel.current) return
@@ -73,10 +79,10 @@ export function CanvasPlaybackDialog({ open, onOpenChange, projectId, revision, 
   const entry = media && playbackPage(media.schedule, time), currentIndex = entry ? snapshot.current.panels.findIndex(panel => panel.id === entry.panelId) : -1
   return <Dialog open={open} onOpenChange={close}><DialogContent className="wb-playback-dialog" onEscapeKeyDown={event => { if (exporting) event.preventDefault() }} onPointerDownOutside={event => { if (exporting) event.preventDefault() }} showCloseButton={!exporting}>
     <DialogHeader><DialogTitle>{scope === 'all' ? '完整工程预览' : '当前画布预览'}</DialogTitle><DialogDescription>预览画面、配音与字幕的播放效果。</DialogDescription></DialogHeader>
-    {error && <p role="alert" className="wb-playback-error">{error}</p>}{!!media?.silentPanels?.length && <p role="status">部分画布配音未生成或需要更新，预览和导出时这些画布没有旁白：{media.silentPanels.map(id => snapshot.current.panels.find(panel => panel.id === id)?.name ?? '画布').join('、')}。</p>}{loading && <p role="status">正在准备预览…</p>}
+    {loading && <p role="status">正在准备预览…</p>}
     <div className="wb-playback-stage"><canvas ref={canvas} aria-label="视频预览画面"/></div>
     <div className="wb-playback-controls"><Button disabled={!media || loading || exporting || !media.schedule.duration} onClick={() => { if (playing) setPlaying(false); else { if (time >= media!.schedule.duration) setTime(0); setPlaying(true) } }}>{playing ? '暂停' : '播放'}</Button><Button variant="outline" disabled={!media || exporting} onClick={() => { setTime(0); setPlaying(true) }}>重播</Button><input type="range" aria-label="预览进度" min={0} max={media?.schedule.duration || 1} step="0.05" value={time} disabled={!media || exporting} onChange={event => { setPlaying(false); setTime(Number(event.target.value)); currentAudio.current = ''; audio.current?.pause() }}/><span>{time.toFixed(1)} / {(media?.schedule.duration ?? 0).toFixed(1)} 秒</span></div>
     <div className="wb-playback-options"><span>{currentIndex >= 0 ? `画布 ${currentIndex + 1} / ${snapshot.current.panels.length}` : '—'}</span><span>{subtitles ? '字幕已开启' : '字幕已关闭'}</span>{scope === 'all' && <Button variant="outline" disabled={!media || loading || exporting} onClick={() => void exportMovie()}>导出 MP4</Button>}{exporting && <Button variant="outline" disabled={finishing} onClick={() => { cancel.current = true; setProgress('正在取消…') }}>取消导出</Button>}</div>
-    {progress && <p role="status">{progress}</p>}{saved && <div className="wb-playback-result"><span>已保存：{saved}</span><Button size="sm" variant="outline" onClick={() => void window.canvasApi.movieReveal()}>打开文件位置</Button></div>}
+    {progress && <p role="status">{progress}</p>}{saved && <div className="wb-playback-result"><Button size="sm" variant="outline" onClick={() => void window.canvasApi.movieReveal()}>打开文件位置</Button></div>}
   </DialogContent></Dialog>
 }
