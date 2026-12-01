@@ -29,7 +29,7 @@ export function storyboardToCanvas(plan: Storyboard, pictures: Map<string, Canva
       const points = path?.map(([px, py]): [number, number] => [Math.max(0, Math.min(1, px / (w * 1920))), Math.max(0, Math.min(1, py / (h * 1080)))])
       return { id: randomUUID(), kind, x, y, w, h, color: el.strokeColor, lineWidth: Math.max(1, Math.min(12, el.strokeWidth)), size: Math.max(12, Math.min(100, (el.fontSize ?? 44) * 1280 / 1920)), text: el.text ?? '', image: el.fileId && pictures.has(`${si}:${Number(el.fileId.slice(5))}`) ? compiled.files[el.fileId]?.dataURL : undefined, pendingDescription: el.fileId && !pictures.has(`${si}:${Number(el.fileId.slice(5))}`) ? scene.beats[Number(el.fileId.slice(5))]?.sticker || undefined : undefined, points, strokeStyle: el.strokeStyle === 'dashed' ? 'dashed' as const : 'solid' as const, fillColor: /^#[0-9a-f]{6}$/i.test(el.backgroundColor) ? el.backgroundColor : undefined, fillStyle: el.fillStyle === 'hachure' ? 'hachure' as const : 'solid' as const, opacity: el.opacity / 100, rounded: !!el.roundness, textAlign: el.textAlign === 'center' ? 'center' as const : 'left' as const, cueOffset: beatOffsets[compiled.beatOf[index]] + splitNarration(scene.beats[compiled.beatOf[index]].narration).slice(0, compiled.cueOf?.[index] ?? 0).join('').length, duration: kind === 'text' ? Math.max(.5, Math.min(12, (el.text?.length ?? 1) * .16)) : 1.5, drawOrder: ranks.get(index) ?? index, wait: .15 }
     })
-    return { id: randomUUID(), name: scene.focus, items, background: { color: '#ffffff', image: null, name: '', mode: 'cover' as const, scale: 1, x: .5, y: .5 }, narration: scene.beats.map(beat => beat.narration).join(''), cueNarration: scene.beats.map(beat => beat.narration).join(''), holdSeconds: 2, ratio: 'landscape' as const }
+    return { id: randomUUID(), name: scene.focus, items, background: { color: '#ffffff', image: null, name: '', mode: 'cover' as const, scale: 1, x: .5, y: .5 }, narration: scene.beats.map(beat => beat.narration).join(''), cueNarration: scene.beats.map(beat => beat.narration).join(''), holdSeconds: 0, ratio: 'landscape' as const }
   })
   return { data: canvasProjectDataSchema.parse({ version: 1, name: plan.title, panels, assets, activePanel: 0, pen: 'pencil' }), warnings }
 }
@@ -48,7 +48,7 @@ export async function generateCanvasProject(root: string, topic: string, progres
     const { plan } = generated
     const usage: NonNullable<CanvasProjectData['generationUsage']> = [{ stage: 'storyboard', model: generated.model, status: 'success', inputTokens: generated.inputTokens, outputTokens: generated.outputTokens, totalTokens: generated.totalTokens, images: null }]
     if (job.cancelled) throw new Error('白板视频：已取消生成。')
-    const pictures = new Map<string, CanvasAsset>(), warnings: string[] = []
+    const pictures = new Map<string, CanvasAsset>(), warnings: string[] = [...(generated.warnings ?? [])]
     const pending = plan.scenes.map(scene => scene.beats.filter(beat => beat.sticker).map(beat => beat.sticker))
     let initial: ReturnType<typeof storyboardToCanvas>
     try { initial = storyboardToCanvas(plan, pictures) } catch { throw new Error('白板视频：分镜已生成，但无法转换为画布，请重试；本次模型调用可能已产生用量。') }

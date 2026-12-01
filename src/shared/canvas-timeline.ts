@@ -10,6 +10,35 @@ export function canvasTimeline<T extends TimedCanvasItem>(items: T[], anchors?: 
     return { item, start, end, wait, previousEnd }
   })
 }
+
+/** Fit each generated group into its narration segment; manual elements keep their own timing. */
+function anchoredCanvasTimeline<T extends TimedCanvasItem>(items: T[], anchors: Map<string, number>, voiceEnd: number): CanvasTiming<T>[] {
+  const ordered = canvasTimeline(items).map(entry => entry.item)
+  const result: CanvasTiming<T>[] = []
+  let end = 0
+  for (let i = 0; i < ordered.length;) {
+    const anchor = anchors.get(ordered[i].id)
+    if (anchor === undefined) {
+      const item = ordered[i], wait = item.wait ?? (i === 0 ? .3 : .45), previousEnd = end, start = end + wait
+      end = start + item.duration; result.push({ item, start, end, wait, previousEnd }); i++; continue
+    }
+    let next = i + 1
+    while (next < ordered.length && anchors.get(ordered[next].id) === anchor) next++
+    const nextAnchor = ordered.slice(next).map(item => anchors.get(item.id)).find(value => value !== undefined && value > anchor) ?? voiceEnd
+    const group = ordered.slice(i, next)
+    const desired = group.reduce((sum, item, index) => sum + item.duration + (item.wait ?? (i + index === 0 ? .3 : .45)), 0)
+    const available = Math.max(0, nextAnchor - Math.max(end, anchor))
+    // If manual edits have already passed the cue, continue rather than producing zero-length elements.
+    const scale = available > 0 ? Math.min(1, available / desired) : 1
+    for (const [index, item] of group.entries()) {
+      const previousEnd = end, start = Math.max(end + (item.wait ?? (i + index === 0 ? .3 : .45)) * scale, anchor)
+      end = start + item.duration * scale
+      result.push({ item, start, end, wait: start - previousEnd, previousEnd })
+    }
+    i = next
+  }
+  return result
+}
 export function moveCanvasDrawOrder<T extends TimedCanvasItem>(items: T[], id: string, delta: -1 | 1): T[] {
   const ordered = canvasTimeline(items).map(({ item }) => item.id), index = ordered.indexOf(id), target = index + delta
   if (index < 0 || target < 0 || target >= ordered.length) return items
@@ -83,20 +112,22 @@ export function buildCanvasPlaybackSchedule(panels: CanvasPlaybackPanel[], voice
       }
     }
     const anchors = new Map<string, number>()
-    if (panel.cueNarration === panel.narration && voice?.state === 'ready' && voice.captions?.length && voice.captions.map(caption => caption.text).join('') === panel.narration) {
+    if (panel.cueNarration === panel.narration && voice?.state === 'ready' && voice.captions?.length && voice.captions.map(caption => caption.text).join('').replace(/\s/g, '') === panel.narration.replace(/\s/g, '')) {
       for (const item of panel.items) {
         if (item.cueOffset === undefined) continue
+        const cueOffset = panel.narration.slice(0, item.cueOffset).replace(/\s/g, '').length
         let offset = 0
         for (const caption of voice.captions) {
-          const end = offset + caption.text.length
-          if (item.cueOffset < end) { anchors.set(item.id, caption.start + caption.duration * Math.max(0, item.cueOffset - offset) / Math.max(1, caption.text.length)); break }
+          const length = caption.text.replace(/\s/g, '').length, end = offset + length
+          if (cueOffset < end) { anchors.set(item.id, caption.start + caption.duration * Math.max(0, cueOffset - offset) / Math.max(1, length)); break }
           offset = end
         }
       }
     }
-    const items = canvasTimeline(panel.items, anchors), drawingDuration = items.at(-1)?.end ?? 0
+    const items = anchors.size ? anchoredCanvasTimeline(panel.items, anchors, duration) : canvasTimeline(panel.items), drawingDuration = items.at(-1)?.end ?? 0
     const drawingEnd = start + drawingDuration, voiceEnd = start + duration
-    const holdStart = Math.max(drawingEnd, voiceEnd), end = holdStart + panel.holdSeconds
+    // A static empty canvas still needs its configured display time.
+    const holdStart = Math.max(drawingEnd, voiceEnd), end = holdStart + (holdStart === start ? panel.holdSeconds : 0)
     entries.push({ panelId: panel.id, start, end, drawingEnd, voiceEnd, holdStart, items }); start = end
   }
   return issues.length ? { ok: false, issues } : { ok: true, duration: start, panels: entries }

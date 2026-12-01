@@ -22,6 +22,7 @@ test('分镜先保存，图片逐步保存，配音失败不影响其他画布',
   const result = await api.generateCanvasProject(root, '主题', value => phases.push(value.phase), deps)
   const saved = await api.loadCanvasProject(root, result.project.id)
   assert.equal(saved.panels.length, 3); assert.equal(voices.length, 3)
+  assert.ok(saved.panels.every(panel => panel.holdSeconds === 0))
   assert.ok(saved.panels[0].items.some(item => item.kind === 'image' && item.image))
   assert.ok(saved.panels[1].items.some(item => item.kind === 'image' && item.pendingDescription === '图片1'))
   assert.deepEqual(saved.panels[1].pendingStickers, ['图片1'])
@@ -67,5 +68,15 @@ test('首次保存失败返回可处理的工程错误，不暴露底层信息',
  try {
   const deps = { storyboard: model, image: picture, save: async () => { throw Error('private/path secret') }, voice: async () => {} }
   await assert.rejects(api.generateCanvasProject(root, '主题', () => {}, deps), error => /无法创建画布工程/.test(error.message) && !error.message.includes('secret'))
+ } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('分镜修复提醒随画布生成结果返回', async () => {
+ const root = await mkdtemp(join(tmpdir(), 'canvas-gen-warning-'))
+ try {
+  const deps = { storyboard: async () => ({ ...await model(), warnings: ['画布 1：请检查画面出现时间。'] }), image: picture, save: api.saveCanvasProject, voice: async () => {} }
+  const result = await api.generateCanvasProject(root, '主题', () => {}, deps)
+  assert.ok(result.warnings.includes('画布 1：请检查画面出现时间。'))
+  assert.equal((await api.loadCanvasProject(root, result.project.id)).panels.length, 3)
  } finally { await rm(root, { recursive: true, force: true }) }
 })

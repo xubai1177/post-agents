@@ -41,7 +41,7 @@ test('调整图层只改变遮盖顺序，并保留旧工程的动画顺序和�
   assert.deepEqual(canvasTimeline(animated).map(entry => entry.item.id), ['a', 'c', 'b'])
 })
 
-test('多画布按绘制和旁白较长者结束后停留，并处理静态画面', () => {
+test('多画布按绘制和旁白较长者截止，静态画面保留停留时间', () => {
   const { buildCanvasPlaybackSchedule } = require(output)
   const panels = [
     { id: 'a', narration: '旁白', holdSeconds: 2, items: [{ id: 'x', duration: 3, wait: 1 }] },
@@ -52,11 +52,32 @@ test('多画布按绘制和旁白较长者结束后停留，并处理静态画�
   const result = buildCanvasPlaybackSchedule(panels, [{ panelId: 'a', state: 'ready', duration: 6 }, { panelId: 'b', state: 'ready', duration: 2 }])
   assert.equal(result.ok, true)
   assert.deepEqual(result.panels.map(({ panelId, start, drawingEnd, voiceEnd, holdStart, end }) => [panelId, start, drawingEnd, voiceEnd, holdStart, end]), [
-    ['a', 0, 4, 6, 6, 8], ['b', 8, 13, 10, 13, 14], ['c', 14, 14, 14, 14, 16], ['d', 16, 16, 16, 16, 16]
+    ['a', 0, 4, 6, 6, 6], ['b', 6, 11, 8, 11, 11], ['c', 11, 11, 11, 11, 13], ['d', 13, 13, 13, 13, 13]
   ])
-  assert.equal(result.duration, 16)
+  assert.equal(result.duration, 13)
   assert.deepEqual(result.panels[0].items.map(({ start, end }) => [start, end]), [[1, 4]])
-  assert.deepEqual(buildCanvasPlaybackSchedule([panels[2], panels[0]], [{ panelId: 'a', state: 'ready', duration: 6 }]).panels.map(x => [x.panelId, x.start, x.end]), [['c', 0, 2], ['a', 2, 10]])
+  assert.deepEqual(buildCanvasPlaybackSchedule([panels[2], panels[0]], [{ panelId: 'a', state: 'ready', duration: 6 }]).panels.map(x => [x.panelId, x.start, x.end]), [['c', 0, 2], ['a', 2, 8]])
+})
+
+test('生成元素适配旁白片段并报告真实等待，空白字符不会破坏对齐', () => {
+  const { buildCanvasPlaybackSchedule } = require(output)
+  const narration = '第一句。\n 第二句。'
+  const panel = { id: 'a', narration, cueNarration: narration, holdSeconds: 2, items: [
+    { id: 'a', duration: 3, wait: .15, cueOffset: 0 },
+    { id: 'b', duration: 3, wait: .15, cueOffset: 0 },
+    { id: 'c', duration: 3, wait: .15, cueOffset: 6 }
+  ] }
+  const voice = [{ panelId: 'a', state: 'ready', duration: 4, captions: [{ text: '第一句。', start: 0, duration: 2 }, { text: '第二句。', start: 2, duration: 2 }] }]
+  const result = buildCanvasPlaybackSchedule([panel], voice)
+  assert.equal(result.ok, true)
+  const [a, b, c] = result.panels[0].items
+  assert.ok(b.end <= 2 + 1e-9)
+  assert.ok(c.start >= 2 && c.end <= 4 + 1e-9)
+  assert.ok(Math.abs(c.wait - (c.start - b.end)) < 1e-9)
+  assert.ok(a.end - a.start < a.item.duration)
+  assert.equal(result.duration, 4)
+  const edited = buildCanvasPlaybackSchedule([{ ...panel, narration: '已修改。' }], voice)
+  assert.equal(edited.panels[0].items[0].end, 3.15)
 })
 
 test('旁白缺少有效音频时返回问题，不输出估算时间', () => {

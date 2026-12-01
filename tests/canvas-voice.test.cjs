@@ -26,7 +26,7 @@ test('独立生成、变更后过期与失败保留成功配音', async () => {
     await api.generateCanvasVoice(root, project.id, project.revision, second.id, async () => wav())
     assert.deepEqual((await api.canvasVoiceStatuses(root, project.id, project)).map(x => x.state), ['ready', 'ready', 'empty'])
     const schedule = await api.canvasPlaybackSchedule(root, project.id, project)
-    assert.equal(schedule.ok, true); assert.ok(Math.abs(schedule.panels[0].voiceEnd - 0.1) < 1e-9); assert.ok(Math.abs(schedule.duration - 6.2) < 1e-9)
+    assert.equal(schedule.ok, true); assert.ok(Math.abs(schedule.panels[0].voiceEnd - 0.1) < 1e-9); assert.ok(Math.abs(schedule.duration - 2.2) < 1e-9)
     const media = await api.canvasPlaybackMedia(root, project.id, project, true)
     assert.deepEqual(media.media.map(item => item.captions.map(caption => [caption.text, caption.start, caption.duration])), [[['第一段旁白。', 0, 0.1]], [['第二段旁白。', 0, 0.1]]])
     const indexPath = join(root, '白板画布工程', `${project.id}-voice`, `${first.id}.json`), originalIndex = await readFile(indexPath, 'utf8'), legacyIndex = JSON.parse(originalIndex)

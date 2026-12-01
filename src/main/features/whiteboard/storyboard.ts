@@ -12,17 +12,17 @@ function field(value: unknown, max: number, label: string): string {
 }
 function validateBeat(input: unknown): StoryboardBeat {
   const beat = record(input)
-  const narration = field(beat.narration, 180, '旁白')
+  const narration = field(beat.narration, 2500, '旁白')
   const cueCount = splitNarration(narration).length
   const cue = (value: unknown): number => {
     if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value >= cueCount) throw new StoryboardValidationError('画面出现时间对应的旁白片段无效，请重新选择。')
     return value
   }
-  if (!Array.isArray(beat.elements) || beat.elements.length < 1 || beat.elements.length > 8) throw new StoryboardValidationError('每个节拍需要 1 至 8 个绘制元素。')
+  if (!Array.isArray(beat.elements) || beat.elements.length < 1 || beat.elements.length > 32) throw new StoryboardValidationError('每个节拍需要 1 至 32 个绘制元素。')
   const elements = beat.elements.map((value): StoryboardElement => {
     const item = record(value)
     if (item.type !== 'text' && item.type !== 'arrow' && item.type !== 'box' && item.type !== 'circle') throw new StoryboardValidationError('不支持的绘制元素。')
-    const element: StoryboardElement = { type: item.type, text: field(item.text, 24, '绘制元素') }
+    const element: StoryboardElement = { type: item.type, text: field(item.text, 120, '绘制元素') }
     if (item.cue !== undefined) element.cue = cue(item.cue)
     if (item.emphasis !== undefined) {
       if (item.type !== 'text' || (item.emphasis !== 'highlight' && item.emphasis !== 'circle' && item.emphasis !== 'underline')) throw new StoryboardValidationError('文字强调样式无效。')
@@ -51,14 +51,14 @@ function validateBeat(input: unknown): StoryboardBeat {
   return result
 }
 export function validateStoryboard(input: unknown): Storyboard {
-  const plan = record(input), title = field(plan.title, 40, '视频标题')
-  if (!Array.isArray(plan.scenes) || plan.scenes.length < 3 || plan.scenes.length > 8) throw new StoryboardValidationError('分镜需要 3 至 8 个场景。')
+  const plan = record(input), title = field(plan.title, 80, '视频标题')
+  if (!Array.isArray(plan.scenes) || plan.scenes.length < 1 || plan.scenes.length > 100) throw new StoryboardValidationError('分镜需要 1 至 100 个场景。')
   const scenes = plan.scenes.map((value): StoryboardScene => {
-    const scene = record(value), focus = field(scene.focus, 25, '画面重点')
+    const scene = record(value), focus = field(scene.focus, 80, '画面重点')
     // Read older saved projects without altering their original data until a save is requested.
     if (scene.beats === undefined) {
       if (!Array.isArray(scene.elements) || scene.elements.length < 1 || scene.elements.length > 5) throw new StoryboardValidationError('旧分镜元素无效。')
-      const elements = scene.elements.map((value): StoryboardElement => { const item = record(value); if (item.type !== 'text' && item.type !== 'arrow' && item.type !== 'box' && item.type !== 'circle') throw new StoryboardValidationError('不支持的绘制元素。'); return { type: item.type, text: field(item.text, 24, '绘制元素') } })
+      const elements = scene.elements.map((value): StoryboardElement => { const item = record(value); if (item.type !== 'text' && item.type !== 'arrow' && item.type !== 'box' && item.type !== 'circle') throw new StoryboardValidationError('不支持的绘制元素。'); return { type: item.type, text: field(item.text, 120, '绘制元素') } })
       return { focus, layout: 'list', beats: [{ narration: field(scene.narration, 180, '旁白'), sticker: field(scene.sticker, 300, '贴纸描述'), elements }] }
     }
     if (scene.layout !== 'list' && scene.layout !== 'columns' && scene.layout !== 'steps' && scene.layout !== 'diagram' && scene.layout !== 'concentric' && scene.layout !== 'spotlight') throw new StoryboardValidationError('不支持的场景布局。')
@@ -101,11 +101,84 @@ export function validateStoryboard(input: unknown): Storyboard {
   })
   return { title, scenes }
 }
-export function parseStoryboard(raw: string): Storyboard {
-  if (raw.length > 50000) throw new StoryboardValidationError('分镜数据过长。')
+export function parseStoryboardWithWarnings(raw: string): { plan: Storyboard; warnings: string[] } {
+  if (raw.length > 500000) throw new StoryboardValidationError('分镜数据过长。')
   let value: unknown
   try { value = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')) } catch { throw new StoryboardValidationError('模型未返回有效的分镜数据。') }
-  const plan = validateStoryboard(value)
-  if (plan.scenes.some(scene => scene.beats.length < 2 || scene.beats.some(beat => beat.elements.length > 8 || beat.narration.length > 120))) throw new StoryboardValidationError('模型返回的节拍数量或长度无效。')
-  return plan
+  const root = record(value), warnings: string[] = []
+  if (!Array.isArray(root.scenes)) return { plan: validateStoryboard(root), warnings }
+  const scenes: Record<string, unknown>[] = []
+  for (const input of root.scenes) {
+    const scene = record(input)
+    if (!Array.isArray(scene.beats)) { scenes.push(scene); continue }
+    const originalBeats = scene.beats
+    for (let start = 0; start < originalBeats.length; start += 4) {
+      const beats = originalBeats.slice(start, start + 4).map(record)
+      const current: Record<string, unknown> = { ...scene, beats }
+      const label = `画布 ${scenes.length + 1}`
+      if (originalBeats.length > 4) warnings.push(`${label}：原场景节拍较多，已拆分画布，请检查衔接。`)
+      let needsList = !['list', 'columns', 'steps', 'diagram', 'concentric', 'spotlight'].includes(String(current.layout))
+      if (current.layout === 'spotlight' && (beats.length > 3 || beats.some(b => Array.isArray(b.elements) && b.elements.length > 2))) needsList = true
+      if (current.layout === 'concentric' && (beats.length < 2 || beats.length > 3 || beats.some(b => Array.isArray(b.elements) && b.elements.length > 3))) needsList = true
+      if (current.layout === 'diagram' && beats.reduce((sum, b) => sum + (Array.isArray(b.elements) ? b.elements.length : 0), 0) > 12) needsList = true
+      if (needsList) { current.layout = 'list'; warnings.push(`${label}：原布局不适合当前内容，已改为图文列表，请检查排版。`) }
+      for (const [bi, beat] of beats.entries()) {
+        const location = `${label}，讲解片段 ${bi + 1}`
+        if (beat.sticker === undefined || beat.sticker === null) { beat.sticker = ''; warnings.push(`${location}：未提供图片描述，请检查是否需要添加图片。`) }
+        const cueCount = typeof beat.narration === 'string' ? splitNarration(beat.narration.trim()).length : 0
+        const cue = (item: Record<string, unknown>, key: string) => {
+          if (item[key] === undefined) return
+          const n = item[key]
+          if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0 || n >= cueCount) {
+            delete item[key]; warnings.push(`${location}：画面出现时间无法对应旁白，已使用默认时机，请检查同步。`)
+          }
+        }
+        if (!beat.sticker && beat.stickerCue !== undefined) { delete beat.stickerCue; warnings.push(`${location}：没有图片，已移除图片出现时间。`) }
+        else cue(beat, 'stickerCue')
+        const position = (item: Record<string, unknown>, keys: string[], minWidth: number, minHeight: number) => {
+          if (!keys.some(key => item[key] !== undefined)) return
+          const [x, y, w, h] = keys.map(key => item[key])
+          if (typeof x !== 'number' || typeof y !== 'number' || typeof w !== 'number' || typeof h !== 'number' || ![x, y, w, h].every(Number.isFinite) || x < 0 || y < 0 || w < minWidth || h < minHeight || x + w > 100 || y + h > 100) {
+            keys.forEach(key => delete item[key]); warnings.push(`${location}：位置或尺寸无效，已改为自动布局。`)
+          }
+        }
+        if (!beat.sticker && beat.stickerPosition !== undefined) { delete beat.stickerPosition; warnings.push(`${location}：没有图片，已移除图片位置。`) }
+        else if (beat.stickerPosition && typeof beat.stickerPosition === 'object' && !Array.isArray(beat.stickerPosition)) {
+          const p = beat.stickerPosition as Record<string, unknown>; position(p, ['x', 'y', 'width', 'height'], 5, 5)
+          if (!['x', 'y', 'width', 'height'].every(key => key in p)) { delete beat.stickerPosition; warnings.push(`${location}：图片位置不完整，已改为自动布局。`) }
+        } else if (beat.stickerPosition !== undefined) { delete beat.stickerPosition; warnings.push(`${location}：图片位置无效，已改为自动布局。`) }
+        if (Array.isArray(beat.elements)) for (const rawElement of beat.elements) {
+          const element = record(rawElement); cue(element, 'cue')
+          if (element.color !== undefined && !['ink', 'green', 'blue', 'red', 'orange'].includes(String(element.color))) { delete element.color; warnings.push(`${location}：颜色无法识别，已使用默认颜色。`) }
+          if (element.emphasis !== undefined && (element.type !== 'text' || !['highlight', 'circle', 'underline'].includes(String(element.emphasis)))) { delete element.emphasis; warnings.push(`${location}：文字强调样式无法识别，已使用默认样式。`) }
+          position(element, ['x', 'y', 'width', 'height'], 5, 3)
+        }
+        if (Array.isArray(beat.elements) && beat.elements.length > 8) warnings.push(`${location}：画面元素较多，请检查排版和可读性。`)
+        if (typeof beat.narration === 'string' && beat.narration.length > 180) warnings.push(`${location}：旁白较长，请检查讲解节奏。`)
+      }
+      // Keep only relations whose endpoints survive a split and pass the normal validator.
+      if (Array.isArray(scene.relations)) {
+        const kept: unknown[] = []
+        for (const rawRelation of scene.relations) {
+          try {
+            const relation = record(rawRelation), from = record(relation.from), to = record(relation.to)
+            if (typeof from.beat !== 'number' || !Number.isInteger(from.beat) || from.beat < 0 || from.beat >= originalBeats.length || typeof to.beat !== 'number' || !Number.isInteger(to.beat) || to.beat < 0 || to.beat >= originalBeats.length) throw new StoryboardValidationError('关系连线的元素不存在。')
+            if (typeof from.beat !== 'number' || typeof to.beat !== 'number' || from.beat < start || from.beat >= start + beats.length || to.beat < start || to.beat >= start + beats.length) continue
+            const candidate = { ...relation, from: { ...from, beat: from.beat - start }, to: { ...to, beat: to.beat - start } }
+            validateStoryboard({ title: '检查', scenes: [{ ...current, relations: [...kept, candidate] }] })
+            kept.push(candidate)
+          } catch { warnings.push(`${label}：部分关系连线无效，未生成该连线，请检查。`) }
+        }
+        current.relations = kept
+        if (originalBeats.length > 4 && start === 0 && scene.relations.some(rawRelation => {
+          try { const r = record(rawRelation), a = record(r.from), b = record(r.to); return typeof a.beat === 'number' && typeof b.beat === 'number' && Math.floor(a.beat / 4) !== Math.floor(b.beat / 4) } catch { return false }
+        })) warnings.push(`${label}：跨画布连线无法保留，请检查场景关系。`)
+      }
+      scenes.push(current)
+    }
+    if (!originalBeats.length) { scene.beats = []; scenes.push(scene) }
+  }
+  root.scenes = scenes
+  return { plan: validateStoryboard(root), warnings: [...new Set(warnings)] }
 }
+export function parseStoryboard(raw: string): Storyboard { return parseStoryboardWithWarnings(raw).plan }

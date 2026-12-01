@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
-import { parseStoryboard, validateStoryboard } from '../src/main/features/whiteboard/storyboard'
+import { parseStoryboard, parseStoryboardWithWarnings, validateStoryboard } from '../src/main/features/whiteboard/storyboard'
 import { captionTimeline, subtitlesSrt } from '../src/main/features/whiteboard/timeline'
 
 const beat = { narration: '第一句。', sticker: '一只手绘蓝色小鸟', elements: [{ type: 'text', text: '重点' }, { type: 'arrow', text: '指向' }] }
@@ -9,7 +9,7 @@ const plan = { title: '示例标题', scenes: [scene, scene, scene] }
 test('分镜只接受受限结构，并兼容旧场景', () => {
   const result = parseStoryboard(JSON.stringify({ ...plan, script: 'do not execute' }))
   assert.deepEqual(result, plan)
-  assert.throws(() => validateStoryboard({ ...plan, scenes: [scene] }))
+  assert.equal(validateStoryboard({ ...plan, scenes: [scene] }).scenes.length, 1)
   assert.throws(() => validateStoryboard({ ...plan, scenes: [{ ...scene, layout: 'script' }, scene, scene] }))
   assert.throws(() => validateStoryboard({ ...plan, scenes: [{ ...scene, beats: [{ ...beat, elements: [{ type: 'javascript', text: 'x' }] }] }, scene, scene] }))
   assert.throws(() => parseStoryboard('{bad json'))
@@ -18,12 +18,48 @@ test('分镜只接受受限结构，并兼容旧场景', () => {
   assert.equal(migrated.scenes[0].beats[0].sticker, '旧贴纸')
   assert.deepEqual(validateStoryboard(migrated), migrated)
 })
+test('模型分镜接受单节拍结论和较长旁白，并继续校验上限', () => {
+  const longBeat = { ...beat, narration: '字'.repeat(180) }
+  const conclusion = { ...scene, layout: 'spotlight', beats: [longBeat] }
+  assert.equal(parseStoryboard(JSON.stringify({ ...plan, scenes: [conclusion, scene, scene] })).scenes[0].beats[0].narration.length, 180)
+  assert.throws(() => parseStoryboard(JSON.stringify({ ...plan, scenes: [{ ...conclusion, beats: [{ ...longBeat, narration: '字'.repeat(2501) }] }, scene, scene] })), /旁白/)
+  assert.throws(() => parseStoryboard(JSON.stringify({ ...plan, scenes: [{ ...scene, beats: [] }, scene, scene] })), /节拍/)
+})
 test('画面锚点必须指向实际旁白分句并保持旧分镜兼容', () => {
   const anchored = { ...beat, narration: '先休息，再运动。', stickerCue: 1, elements: [{ type: 'text', text: '行动', cue: 1 }] }
   const input = { ...plan, scenes: [{ ...scene, beats: [anchored, beat] }, scene, scene] }
   assert.deepEqual(validateStoryboard(input), input)
   assert.throws(() => validateStoryboard({ ...plan, scenes: [{ ...scene, beats: [{ ...anchored, stickerCue: 2 }] }, scene, scene] }), /旁白片段/)
   assert.throws(() => validateStoryboard({ ...plan, scenes: [{ ...scene, beats: [{ ...anchored, elements: [{ ...anchored.elements[0], cue: -1 }] }] }, scene, scene] }), /旁白片段/)
+})
+test('模型出现时间越界时回退默认时机，用户保存仍严格校验', () => {
+  const generated = { ...beat, narration: '先休息，再运动。', stickerCue: 8, elements: [{ type: 'text', text: '行动', cue: 7 }, { type: 'text', text: '开场', cue: -1 }, { type: 'text', text: '未知', cue: '不确定' }, { type: 'text', text: '有效', cue: 1 }] }
+  const input = { ...plan, scenes: [{ ...scene, beats: [generated] }, scene, scene] }
+  const result = parseStoryboard(JSON.stringify(input)).scenes[0].beats[0]
+  assert.equal(result.stickerCue, undefined)
+  assert.deepEqual(result.elements.map(element => element.cue), [undefined, undefined, undefined, 1])
+  assert.throws(() => validateStoryboard(input), /旁白片段/)
+  const noSticker = { ...generated, sticker: '', stickerCue: 0 }
+  assert.equal(parseStoryboard(JSON.stringify({ ...plan, scenes: [{ ...scene, beats: [noSticker] }, scene, scene] })).scenes[0].beats[0].stickerCue, undefined)
+})
+test('生成分镜保留多场景和长内容，并提示自动修正', () => {
+  const original = { ...beat, narration: '内容'.repeat(100), stickerCue: 9, elements: [{ type: 'text', text: '较长的画面文字'.repeat(4), color: 'purple', x: 99, y: 2, width: 40, height: 10, cue: 99 }] }
+  const input = { title: '标题', scenes: [{ focus: '内容', layout: 'spotlight', beats: [original, beat, beat, beat, beat] }] }
+  const result = parseStoryboardWithWarnings(JSON.stringify(input))
+  assert.equal(result.plan.scenes.length, 2)
+  assert.equal(result.plan.scenes[0].beats[0].narration, original.narration)
+  assert.equal(result.plan.scenes[0].beats[0].elements[0].text, original.elements[0].text)
+  assert.equal(result.plan.scenes[0].layout, 'list')
+  assert.ok(result.warnings.some(item => item.includes('拆分')))
+  assert.ok(result.warnings.some(item => item.includes('出现时间')))
+  assert.ok(result.warnings.some(item => item.includes('自动布局')))
+  assert.ok(result.warnings.some(item => item.includes('默认颜色')))
+})
+test('有效关系保留，无效关系只移除对应连线并提示', () => {
+  const graph = { ...scene, layout: 'diagram', relations: [{ from: { beat: 0, element: 0 }, to: { beat: 1, element: 0 } }, { from: { beat: 0, element: 0 }, to: { beat: 1, element: 9 } }] }
+  const result = parseStoryboardWithWarnings(JSON.stringify({ title: '标题', scenes: [graph] }))
+  assert.equal(result.plan.scenes[0].relations?.length, 1)
+  assert.ok(result.warnings.some(item => item.includes('连线')))
 })
 test('编译保留贴纸和文字的各自旁白锚点', async () => {
   const { compileScene } = await import('../src/main/features/whiteboard/scene-compiler')
