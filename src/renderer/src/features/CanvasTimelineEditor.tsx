@@ -28,13 +28,15 @@ export function CanvasTimelineEditor({ projectId, revision, dirty, onBusy, data,
   const signature = JSON.stringify([projectId, panel.id, panel.narration, data.voice, data.subtitles.enabled, refresh, captionRefresh])
   useEffect(() => {
     let live = true; setMedia(null); setCaptionIndex(null); setMessage(''); setLoading(true); setPlaying(false); setTime(0); setEngaged(false); onFrame(panel.id, null, '')
-    const chosen = { ...data, panels: [panel], activePanel: 0 }
+    const chosen = { ...data, assets: [], panels: [{ ...panel, background: { ...panel.background, image: null }, items: panel.items.map(item => ({ ...item, image: undefined })) }], activePanel: 0 }
     void window.canvasApi.playbackMedia(projectId, chosen, data.subtitles.enabled).then(result => { if (!live) return; if (result.ok) { setMedia(result.value); if (result.value.silentPanels?.includes(panel.id)) setMessage('配音未生成或需要更新，当前无声预览。') } else setMessage(result.error) }).catch(() => { if (live) setMessage('无法读取本页配音，请重试。') }).finally(() => { if (live) setLoading(false) })
     return () => { live = false; audio.current?.pause(); audio.current = null; audioSource.current = null }
   // Voice media depends on narration and voice settings; drawing timing is calculated locally.
   }, [signature])
   const clip = media?.media.find(value => value.panelId === panel.id), voiceDuration = media?.schedule.panels[0] ? media.schedule.panels[0].voiceEnd : 0
-  const entries = useMemo(() => { const voice = clip ? [{ panelId: panel.id, state: 'ready' as const, duration: voiceDuration, captions: clip.captions }] : []; const schedule = buildCanvasPlaybackSchedule([panel], voice, true); return schedule.ok ? schedule.panels[0].items as CanvasTiming<Item>[] : canvasTimeline(panel.items) }, [panel.id, panel.items, panel.narration, panel.cueNarration, panel.holdSeconds, clip, voiceDuration])
+  const timingKey = JSON.stringify(panel.items.map(({ id, duration, drawOrder, wait, cueOffset }) => [id, duration, drawOrder, wait, cueOffset]))
+  const timings = useMemo(() => { const voice = clip ? [{ panelId: panel.id, state: 'ready' as const, duration: voiceDuration, captions: clip.captions }] : []; const schedule = buildCanvasPlaybackSchedule([panel], voice, true); return schedule.ok ? schedule.panels[0].items as CanvasTiming<Item>[] : canvasTimeline(panel.items) }, [panel.id, timingKey, panel.narration, panel.cueNarration, panel.holdSeconds, clip, voiceDuration])
+  const entries = useMemo(() => { const current = new Map(panel.items.map(item => [item.id, item])); return timings.map(entry => ({ ...entry, item: current.get(entry.item.id)! })) }, [timings, panel.items])
   const drawingEnd = entries.at(-1)?.end ?? 0
   const holdStart = Math.max(drawingEnd, voiceDuration), duration = holdStart || panel.holdSeconds, width = Math.max(520, (Math.max(duration, 3) + 1) * zoom)
   useEffect(() => { onTiming(panel.id, entries) }, [panel.id, entries, onTiming])
