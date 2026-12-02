@@ -16,11 +16,14 @@ export type TopicRunResult = { status: 'research_failed'; error: string } | { st
 export interface TopicRecord { id: string; createdAt: string; batch: TopicBatch }
 export interface TopicTask { id: string; batchId: string; index: number; title: string; status: 'running' | 'done' | 'failed' | 'interrupted'; draftId?: string; message?: string; phase?: string; waiting?: boolean }
 export interface TopicGenerationTask { id: string; request: TopicRequest; createdAt: string; status: 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'interrupted'; phase: TopicEvent['phase']; message?: string; recordId?: string }
-export interface TopicWorkspace { version: 1; batches: TopicRecord[]; tasks: TopicTask[]; topicRuns?: TopicGenerationTask[] }
+export interface TopicCanvasTask { id: string; batchId: string; index: number; title: string; topic: string; voice: import('./canvas-project').CanvasProjectData['voice']; status: 'queued' | 'running' | 'done' | 'failed' | 'interrupted'; phase?: string; recordId?: string; projectId?: string; message?: string }
+export interface TopicWorkspace { version: 1; batches: TopicRecord[]; tasks: TopicTask[]; topicRuns?: TopicGenerationTask[]; canvasTasks?: TopicCanvasTask[] }
 export interface TopicsApi {
   readRecords: () => Promise<Result<TopicWorkspace>>
   saveRecords: (data: TopicWorkspace) => Promise<Result<TopicWorkspace>>
   startBatch: (request: { batchId: string; indexes: number[]; platforms: Platform[]; imageStyle: ImageStyle; imageStylesByPlatform?: PlatformStyleSelections; generateImages: boolean; folderId: string }) => Promise<Result<{ started: number; skipped: number; failed: number }>>
+  startCanvasBatch: (request: { batchId: string; indexes: number[]; voice: import('./canvas-project').CanvasProjectData['voice'] }) => Promise<Result<{ started: number; skipped: number }>>
+  retryCanvas: (id: string) => Promise<Result<void>>
   start: (request: TopicRequest) => Promise<Result<void>>
   retry: (id: string, mode: 'retry' | 'skip') => Promise<Result<void>>
   onChanged: (callback: () => void) => () => void

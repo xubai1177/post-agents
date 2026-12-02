@@ -5,20 +5,21 @@ import type { CanvasBackground } from './whiteboard-background'
 import { Button } from '../components/ui/button'
 import { Textarea } from '../components/ui/textarea'
 import { WhiteboardLocalBackgrounds } from './WhiteboardLocalBackgrounds'
+import { lightWoodImage } from '../../../shared/wood-background'
 
-const presets = [{ id: 'paper', name: '暖色纸张' }, { id: 'grid', name: '浅色网格' }, { id: 'dots', name: '浅色圆点' }] as const
+const presets = [{ id: 'wood', name: '浅木纹' }, { id: 'paper', name: '暖色纸张' }, { id: 'grid', name: '浅色网格' }, { id: 'dots', name: '浅色圆点' }] as const
 const colors = [['#ffffff','白色'],['#25282e','黑色'],['#d7d8da','浅灰'],['#e07868','珊瑚红'],['#c96786','玫红'],['#9171b8','紫色'],['#657ac5','靛蓝'],['#6f9ddf','蓝色'],['#7ab9d0','浅蓝'],['#72a99c','青绿'],['#8bb17b','绿色'],['#b2c888','浅绿'],['#f4df83','浅黄'],['#eec377','金黄'],['#eaa078','橙色'],['#ac9580','棕色'],['#fff9eb','暖白'],['#f1f7f4','淡绿'],['#f0f4fa','淡蓝'],['#f5ecf2','淡粉']] as const
 
-export function WhiteboardBackgroundPanel({ background, disabled, onChange, onSelect, onPreset }: {
+export function WhiteboardBackgroundPanel({ background, disabled, onChange, onSelect, onPreset, onApplyWoodToAll }: {
   background: CanvasBackground; disabled: boolean; onChange: (patch: Partial<CanvasBackground>) => void
-  onSelect: (asset: CanvasAsset) => void; onPreset: (kind: 'paper' | 'grid' | 'dots') => void
+  onSelect: (asset: CanvasAsset) => void; onPreset: (kind: 'wood' | 'paper' | 'grid' | 'dots') => void; onApplyWoodToAll: () => void
 }) {
   const [query, setQuery] = useState('')
   const visible = presets.filter(item => item.name.includes(query.trim()))
   return <div className="wb-bg-library">
     <label className="wb-material-search"><Search aria-hidden="true"/><span className="sr-only">搜索背景</span><input type="search" placeholder="搜索背景…" value={query} onChange={event => setQuery(event.target.value)}/></label>
-    <div className="wb-bg-palette" aria-label="画布底色">{colors.map(([color,name]) => <button key={color} type="button" disabled={disabled} style={{ backgroundColor: color }} aria-label={name} aria-pressed={background.color === color} onClick={() => onChange({ color })}/>)}<label className="wb-bg-color" title="自定义颜色"><span className="sr-only">自定义背景颜色</span><input type="color" value={background.color} disabled={disabled} onChange={event => onChange({ color: event.target.value })}/></label></div>
-    {visible.length > 0 && <section className="wb-bg-category"><h3>基础纹理</h3><div className="wb-bg-library-grid">{visible.map(item => <button key={item.id} type="button" className={`wb-bg-preset ${item.id}`} disabled={disabled} aria-pressed={background.name === item.name && background.mode === 'tile'} onClick={() => onPreset(item.id)}><span>{item.name}</span></button>)}</div></section>}
+    <div className="wb-bg-palette" aria-label="画布底色">{colors.map(([color,name]) => <button key={color} type="button" disabled={disabled} style={{ backgroundColor: color }} aria-label={name} aria-pressed={background.color === color} onClick={() => onChange({ color, image: null, name: '' })}/>)}<label className="wb-bg-color" title="自定义颜色"><span className="sr-only">自定义背景颜色</span><input type="color" value={background.color} disabled={disabled} onChange={event => onChange({ color: event.target.value, image: null, name: '' })}/></label></div>
+    {visible.length > 0 && <section className="wb-bg-category"><h3>基础纹理</h3><div className="wb-bg-library-grid">{visible.map(item => <button key={item.id} type="button" className={`wb-bg-preset ${item.id}`} style={item.id === 'wood' ? { backgroundImage: `url(${lightWoodImage})`, backgroundSize: 'cover' } : undefined} disabled={disabled} aria-pressed={background.name === item.name && background.mode === (item.id === 'wood' ? 'cover' : 'tile')} onClick={() => onPreset(item.id)}><span>{item.name}</span></button>)}</div><Button type="button" variant="outline" size="sm" disabled={disabled} onClick={onApplyWoodToAll}>所有画布使用浅木纹</Button></section>}
     <WhiteboardLocalBackgrounds disabled={disabled} onSelect={onSelect} query={query}/>
   </div>
 }

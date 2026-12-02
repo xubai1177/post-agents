@@ -1,9 +1,10 @@
 import type { CanvasProjectData } from '../../../shared/canvas-project'
+import { subtitleFont } from './canvas-free-fonts'
 
 export function drawCaption(canvas: HTMLCanvasElement, text: string, style: CanvasProjectData['subtitles']): void {
   const ctx = canvas.getContext('2d'); if (!ctx || !text) return
   const size = Math.round(canvas.width * style.fontSize / 100), lineHeight = size * 1.35, maxWidth = canvas.width * .88
-  ctx.save(); ctx.font = `600 ${size}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
+  ctx.save(); ctx.font = `400 ${size}px ${JSON.stringify(style.fontFamily ?? subtitleFont)}, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
   const lines: string[] = []; let line = ''
   for (const char of text) { const next = line + char; if (line && ctx.measureText(next).width > maxWidth) { lines.push(line); line = char } else line = next }
   if (line) lines.push(line)

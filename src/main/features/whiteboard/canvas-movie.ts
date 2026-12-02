@@ -5,6 +5,7 @@ import { mkdtemp, lstat, rm, writeFile, link } from 'node:fs/promises'
 import { join, dirname, basename } from 'node:path'
 import { tmpdir } from 'node:os'
 import { canvasProjectDataSchema } from '../../../shared/canvas-project'
+import { lightWoodImage } from '../../../shared/wood-background'
 import { canvasPlaybackMedia } from './canvas-voice'
 import { loadCanvasProject } from './canvas-project'
 
@@ -35,7 +36,7 @@ export async function startCanvasMovie(sender: WebContents, root: string, id: st
   if (saved.revision !== revision) throw new Error('白板视频：工程已在外部修改，请重新打开后导出。')
   const { id: _id, revision: _revision, updatedAt: _updatedAt, ...snapshot } = saved
   if (JSON.stringify(data) !== JSON.stringify(snapshot)) throw new Error('白板视频：请先保存工程，再导出视频。')
-  if (data.panels.every(panel => !panel.items.length && !panel.narration.trim() && !panel.background.image && panel.background.color.toLowerCase() === '#ffffff')) throw new Error('白板视频：工程没有内容，请先添加画面或旁白。')
+  if (data.panels.every(panel => !panel.items.length && !panel.narration.trim() && ((!panel.background.image && panel.background.color.toLowerCase() === '#ffffff') || panel.background.image === lightWoodImage))) throw new Error('白板视频：工程没有内容，请先添加画面或旁白。')
   if (new Set(data.panels.map(panel => panel.ratio)).size !== 1) throw new Error('白板视频：画布比例不一致，请统一横竖比例后导出。')
   const media = await canvasPlaybackMedia(root, id, data, subtitles, true)
   const frames = Math.ceil(media.schedule.duration * 30)

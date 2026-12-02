@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { platforms } from '../../../shared/drafts'
 import { isTopicCount } from '../../../shared/topics'
 import type { TopicWorkspace } from '../../../shared/topics'
+import { canvasVoiceSettingsSchema } from '../../../shared/canvas-project'
 
 const file = '.post-agents-topics.json'
 const empty = (): TopicWorkspace => ({ version: 1, batches: [], tasks: [] })
@@ -23,6 +24,10 @@ export function validateTopicWorkspace(value: unknown): TopicWorkspace {
     for (const run of input.topicRuns) {
       if (!run || !text(run.id, 80) || !text(run.createdAt, 40) || !run.request || !text(run.request.direction, 100) || !text(run.request.audience, 500) || (run.request.count !== undefined && !isTopicCount(run.request.count)) || !Array.isArray(run.request.platforms) || !run.request.platforms.length || !run.request.platforms.every(p => platforms.includes(p)) || !['queued', 'running', 'waiting', 'done', 'failed', 'interrupted'].includes(run.status) || !['search', 'read', 'generate', 'organize'].includes(run.phase) || (run.message !== undefined && !text(run.message, 10000)) || (run.recordId !== undefined && !text(run.recordId, 80))) throw new Error('选题任务格式无效。')
     }
+  }
+  if (input.canvasTasks !== undefined) {
+    if (!Array.isArray(input.canvasTasks) || input.canvasTasks.length > 5000) throw new Error('画布任务格式无效。')
+    for (const t of input.canvasTasks) if (!t || !text(t.id, 80) || !text(t.batchId, 80) || !Number.isInteger(t.index) || t.index < 0 || !text(t.title, 200) || !text(t.topic, 10000) || !canvasVoiceSettingsSchema.safeParse(t.voice).success || !['queued', 'running', 'done', 'failed', 'interrupted'].includes(t.status) || (t.recordId !== undefined && !text(t.recordId, 80)) || (t.projectId !== undefined && !text(t.projectId, 80)) || (t.phase !== undefined && !text(t.phase, 80)) || (t.message !== undefined && !text(t.message, 2000))) throw new Error('画布任务格式无效。')
   }
   for (const t of input.tasks) if (!text(t.id, 80) || !text(t.batchId, 80) || !Number.isInteger(t.index) || t.index < 0 || !text(t.title, 200) || !['running','done','failed','interrupted'].includes(t.status) || (t.draftId !== undefined && !text(t.draftId, 255)) || (t.message !== undefined && !text(t.message, 10000))) throw new Error('选题任务格式无效。')
   return input

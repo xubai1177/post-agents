@@ -36,6 +36,26 @@ test('工程保存、重新读取、多画布和版本冲突保护', async () =>
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
+test('工程列表缓存识别外部修改、损坏和删除', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-project-list-'))
+  try {
+    const project = await store.saveCanvasProject(root, null, null, data())
+    const file = join(root, '白板画布工程', `${project.id}.json`)
+    assert.equal((await store.listCanvasProjects(root))[0].name, '测试工程')
+    assert.equal((await store.listCanvasProjects(root))[0].name, '测试工程')
+    const original = await readFile(file, 'utf8')
+    const changed = JSON.parse(original); changed.name = '外部修改后的工程'
+    await writeFile(file, JSON.stringify(changed))
+    assert.equal((await store.listCanvasProjects(root))[0].name, '外部修改后的工程')
+    await writeFile(file, '{broken')
+    assert.deepEqual(await store.listCanvasProjects(root), [])
+    await writeFile(file, original)
+    assert.equal((await store.listCanvasProjects(root))[0].name, '测试工程')
+    await rm(file)
+    assert.deepEqual(await store.listCanvasProjects(root), [])
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
 test('旧工程默认停留两秒，并保留画布顺序和独立停留时间', async () => {
   const root = await mkdtemp(join(tmpdir(), 'canvas-project-hold-'))
   try {

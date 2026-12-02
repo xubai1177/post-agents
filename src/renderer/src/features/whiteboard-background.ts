@@ -1,3 +1,5 @@
+import { lightWoodBackground } from '../../../shared/wood-background'
+
 export interface CanvasBackground {
   color: string
   image: string | null
@@ -7,7 +9,7 @@ export interface CanvasBackground {
   x: number
   y: number
 }
-export const defaultBackground: CanvasBackground = { color: '#ffffff', image: null, name: '', mode: 'cover', scale: 1, x: .5, y: .5 }
+export const defaultBackground: CanvasBackground = { ...lightWoodBackground }
 export function coverRect(width: number, height: number, imageWidth: number, imageHeight: number, scale: number, x: number, y: number) {
   const factor = Math.max(width / imageWidth, height / imageHeight) * scale
   const w = imageWidth * factor, h = imageHeight * factor

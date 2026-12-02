@@ -8,6 +8,8 @@ const canvas: CanvasWindowApi = {
   onGenerationProgress: callback => { const handler = (_event: Electron.IpcRendererEvent, value: import('../shared/whiteboard').CanvasGenerationProgress) => callback(value); ipcRenderer.on('whiteboard:canvas-generation-progress', handler); return () => ipcRenderer.removeListener('whiteboard:canvas-generation-progress', handler) },
   generateProject: (topic, voice, target) => ipcRenderer.invoke('whiteboard:canvas-project-generate', topic, voice, target),
   listGenerationRecords: () => ipcRenderer.invoke('whiteboard:canvas-generation-list'),
+  listActiveGenerations: () => ipcRenderer.invoke('whiteboard:canvas-active-generations'),
+  listQueuedProjects: () => ipcRenderer.invoke('whiteboard:canvas-queued-projects'),
   resumeGeneration: id => ipcRenderer.invoke('whiteboard:canvas-generation-resume', id),
   generateFromNarration: (id, narration) => ipcRenderer.invoke('whiteboard:canvas-generation-from-narration', id, narration),
   listVoiceConfigs: () => ipcRenderer.invoke('whiteboard:canvas-voice-configs'),

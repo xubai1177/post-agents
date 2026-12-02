@@ -10,9 +10,12 @@ import { validateTopicWorkspace, updateTopicWorkspace } from '../features/topics
 import { getDraftsDirectory } from '../features/settings/settings'
 import { onTopicQueueChanged, topicQueue } from '../composition'
 import { respond } from './security'
+import { CanvasQueue } from '../features/topics/canvas-queue'
+import { canvasVoiceSettingsSchema } from '../../shared/canvas-project'
 
 const listeners = new Set<WebContents>()
 const allowedSources = new Map<number, Set<string>>()
+export const canvasQueue = new CanvasQueue(() => { for (const sender of listeners) { if (sender.isDestroyed()) continue; try { sender.send('topics:changed') } catch { listeners.delete(sender) } } })
 function track(sender: WebContents) {
   if (listeners.has(sender)) return
   listeners.add(sender)
@@ -27,7 +30,9 @@ export function registerTopics(): void {
   onTopicQueueChanged(() => { for (const sender of listeners) { if (sender.isDestroyed()) { listeners.delete(sender); continue }; try { sender.send('topics:changed') } catch { listeners.delete(sender); console.warn('无法通知已关闭的选题窗口。') } } })
   ipcMain.handle('topics:read-records', (event) => respond(event, async () => {
     track(event.sender)
-    const data = await topicQueue.load(await getDraftsDirectory())
+    const root = await getDraftsDirectory()
+    await canvasQueue.load(root)
+    const data = await topicQueue.load(root)
     const allowed = allowedSources.get(event.sender.id) ?? new Set<string>()
     for (const record of data.batches) for (const source of record.batch.sources) allowed.add(source.url)
     allowedSources.set(event.sender.id, allowed)
@@ -35,6 +40,20 @@ export function registerTopics(): void {
     return { ...data, tasks: data.tasks.map(task => taskWithArticleRun(task, runs)) }
   }))
   onArticleQueueChanged(() => { for (const sender of listeners) { if (!sender.isDestroyed()) sender.send('topics:changed') } })
+  ipcMain.handle('topics:canvas-start-batch', (event, value: unknown) => respond(event, async () => {
+    if (!value || typeof value !== 'object') throw new Error('选题操作：画布任务参数无效。')
+    const input = value as Record<string, unknown>
+    if (typeof input.batchId !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/.test(input.batchId) || !Array.isArray(input.indexes) || !input.indexes.length || input.indexes.length > 100 || !input.indexes.every(i => Number.isInteger(i) && i >= 0 && i < 100) || new Set(input.indexes).size !== input.indexes.length) throw new Error('选题操作：画布任务参数无效。')
+    const voice = canvasVoiceSettingsSchema.safeParse(input.voice)
+    if (!voice.success || (voice.data.mode === 'cloud' && !voice.data.configId) || (voice.data.mode === 'local' && process.platform !== 'darwin')) throw new Error('选题操作：请选择当前系统可用的配音设置。')
+    track(event.sender)
+    return canvasQueue.enqueue(await getDraftsDirectory(), input.batchId, input.indexes as number[], voice.data)
+  }))
+  ipcMain.handle('topics:canvas-retry', (event, id: unknown) => respond(event, async () => {
+    if (typeof id !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/.test(id)) throw new Error('选题操作：画布任务参数无效。')
+    track(event.sender)
+    await canvasQueue.retry(await getDraftsDirectory(), id)
+  }))
   ipcMain.handle('topics:start-batch', (event, value: unknown) => respond(event, async () => {
     if (!value || typeof value !== 'object') throw new Error('选题操作：批量创建参数无效。')
     const input = value as Record<string, unknown>

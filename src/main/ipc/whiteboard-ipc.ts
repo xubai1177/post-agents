@@ -2,7 +2,8 @@ import { BrowserWindow, dialog, ipcMain } from 'electron'
 import { readFile, stat } from 'node:fs/promises'
 import { listCanvasFonts } from '../features/whiteboard/canvas-fonts'
 import { canvasVoiceSettingsSchema } from '../../shared/canvas-project'
-import { generateCanvasProject, cancelCanvasGeneration } from '../features/whiteboard/canvas-generate'
+import { upgradeDefaultWhiteboardGenerationConfig } from '../../shared/whiteboard-generation'
+import { generateCanvasProject, cancelCanvasGeneration, isCanvasGenerationActive, getCanvasGenerationProgress } from '../features/whiteboard/canvas-generate'
 import { listGenerationRecords, loadGenerationRecord, newGenerationRecord, saveGenerationRecord } from '../features/whiteboard/canvas-generation-record'
 import { listCanvasProjects, loadCanvasProject, saveCanvasProject } from '../features/whiteboard/canvas-project'
 import { canvasPlaybackMedia, canvasPlaybackSchedule, canvasVoiceStatuses, generateCanvasVoice, previewCanvasVoice, updateCanvasCaptionTimes } from '../features/whiteboard/canvas-voice'
@@ -17,6 +18,9 @@ import { respond } from './security'
 import { validateStoryboard } from '../features/whiteboard/storyboard'
 import { listVoiceConfigs, saveVoiceConfig, deleteVoiceConfig } from '../features/whiteboard/voice-config'
 import { previewCloudVoice } from '../features/whiteboard/voice-preview'
+import { canvasQueue } from './topics-ipc'
+import { readTopicWorkspace } from '../features/topics/topic-store'
+import { canvasProjectUnavailable, queuedCanvasProjects } from '../features/whiteboard/canvas-queue-view'
 
 export function registerWhiteboard(): void {
   const safe = <T>(event: Electron.IpcMainInvokeEvent, work: () => Promise<T>) => respond(event, async () => {
@@ -58,8 +62,18 @@ export function registerWhiteboard(): void {
       let projectAvailable = false
       const projectId = record.projectId ?? record.targetProjectId
       if (projectId) { try { const project = await loadCanvasProject(workspace, projectId); projectAvailable = Boolean(record.projectId || (record.generatedPanelIds.length && record.generatedPanelIds.every(id => project.panels.some(panel => panel.id === id)))) } catch { /* The record can still be resumed if creation did not finish. */ } }
-      return { ...record, storyboard: storyboard ? validateStoryboard(storyboard) : null, projectAvailable }
+      return { ...record, active: isCanvasGenerationActive(workspace, record.id), progress: getCanvasGenerationProgress(workspace, record.id), storyboard: storyboard ? validateStoryboard(storyboard) : null, projectAvailable }
     }))
+  }))
+  ipcMain.handle('whiteboard:canvas-queued-projects', event => safe(event, async () => {
+    const root = canvasWorkspace(event.sender)
+    await canvasQueue.load(root)
+    const [workspace, records] = await Promise.all([readTopicWorkspace(root), listGenerationRecords(root)])
+    return queuedCanvasProjects(workspace.canvasTasks ?? [], records, id => getCanvasGenerationProgress(root, id))
+  }))
+  ipcMain.handle('whiteboard:canvas-active-generations', event => safe(event, async () => {
+    const root = canvasWorkspace(event.sender)
+    return (await listGenerationRecords(root)).filter(record => isCanvasGenerationActive(root, record.id)).map(record => ({ id: record.id, active: true as const, projectId: record.projectId, targetProjectId: record.targetProjectId, progress: getCanvasGenerationProgress(root, record.id) }))
   }))
   ipcMain.handle('whiteboard:canvas-generation-resume', (event, id: unknown) => safe(event, async () => {
     const workspace = canvasWorkspace(event.sender); if (typeof id !== 'string') throw new Error('白板视频：生成记录编号无效。')
@@ -72,16 +86,23 @@ export function registerWhiteboard(): void {
     if (typeof id !== 'string' || typeof narration !== 'string' || !narration.trim() || narration.length > 100000) throw new Error('白板视频：讲解稿为空或过长。')
     const original = await loadGenerationRecord(workspace, id)
     if (!original.analysis) throw new Error('白板视频：该记录缺少内容分析，无法继续生成。')
-    const next = newGenerationRecord(original.topic, original.voice); next.analysis = original.analysis; next.narration = narration.trim(); next.generationConfig = original.generationConfig; next.status = 'stopped'; next.stage = 'storyboard'
+    const next = newGenerationRecord(original.topic, original.voice); next.analysis = original.analysis; next.narration = narration.trim(); next.generationConfig = upgradeDefaultWhiteboardGenerationConfig(original.generationConfig); next.status = 'stopped'; next.stage = 'storyboard'
     const targetId = original.targetProjectId ?? original.projectId
-    if (targetId) { const targetProject = await loadCanvasProject(workspace, targetId); next.targetProjectId = targetProject.id; next.targetRevision = targetProject.revision; next.generationConfig = targetProject.generationConfig; next.voice = targetProject.voice }
+    if (targetId) { const targetProject = await loadCanvasProject(workspace, targetId); next.targetProjectId = targetProject.id; next.targetRevision = targetProject.revision; next.generationConfig = upgradeDefaultWhiteboardGenerationConfig(targetProject.generationConfig); next.voice = targetProject.voice }
     await saveGenerationRecord(workspace, next)
     const onDestroyed = () => cancelCanvasGeneration(workspace); event.sender.once('destroyed', onDestroyed)
     try { return await generateCanvasProject(workspace, '', value => { if (!event.sender.isDestroyed()) event.sender.send('whiteboard:canvas-generation-progress', value) }, undefined, undefined, next.id) }
     finally { event.sender.removeListener('destroyed', onDestroyed) }
   }))
   ipcMain.handle('whiteboard:canvas-project-list', event => safe(event, () => listCanvasProjects(canvasWorkspace(event.sender))))
-  ipcMain.handle('whiteboard:canvas-project-load', (event, id: unknown) => safe(event, () => { if (typeof id !== 'string') throw new Error('白板视频：工程编号无效。'); return loadCanvasProject(canvasWorkspace(event.sender), id) }))
+  ipcMain.handle('whiteboard:canvas-project-load', (event, id: unknown) => safe(event, async () => {
+    if (typeof id !== 'string') throw new Error('白板视频：工程编号无效。')
+    const root = canvasWorkspace(event.sender)
+    await canvasQueue.load(root)
+    const [records, workspace] = await Promise.all([listGenerationRecords(root), readTopicWorkspace(root)])
+    if (canvasProjectUnavailable(id, workspace.canvasTasks ?? [], records, recordId => isCanvasGenerationActive(root, recordId))) throw new Error('白板视频：工程正在生成或等待生成，请完成后打开。')
+    return loadCanvasProject(root, id)
+  }))
   ipcMain.handle('whiteboard:canvas-project-save', (event, id: unknown, revision: unknown, data: unknown) => safe(event, () => { if (!(id === null || typeof id === 'string') || !(revision === null || typeof revision === 'string')) throw new Error('白板视频：工程编号无效。'); return saveCanvasProject(canvasWorkspace(event.sender), id, revision, data) }))
   ipcMain.handle('whiteboard:canvas-close', event => safe(event, async () => { closeCanvasWindow(event.sender) }))
   ipcMain.handle('whiteboard:canvas-appearance', event => safe(event, async () => { if (!isCanvasWindow(event.sender)) throw new Error('白板视频：窗口无效。'); const { appearance, accentColor, panelOpacity } = await loadSettings(undefined); return { appearance, accentColor, panelOpacity } }))

@@ -16,9 +16,14 @@ import type { TopicBatch, TopicCandidate, TopicEvent, TopicWorkspace } from '../
 import type { WorkspaceIndex } from '../../../shared/workspace'
 import { FolderPicker } from './FolderPicker'
 import { PublishSettings } from './Create'
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
+import { VoicePicker } from './VoicePicker'
+import type { VoiceConfig } from '../../../shared/whiteboard'
+import type { CanvasProjectData } from '../../../shared/canvas-project'
 
 const empty = (): TopicWorkspace => ({ version: 1, batches: [], tasks: [] })
 const phaseLabels: Record<TopicEvent['phase'], string> = { search: '搜索公开资料', read: '读取来源', generate: '生成候选选题', organize: '整理返回结果' }
+const canvasPhases: Record<string, string> = { analysis: '分析选题', narration: '撰写讲解稿', storyboard: '生成分镜', review: '检查分镜', images: '生成图片', voice: '生成配音', alignment: '对齐画面' }
 export function Topics({ onChoose, onStatus, onBatchBusy, active, availablePlatforms, folderIndex, onIndexChange }: { folderIndex: WorkspaceIndex; onIndexChange: (index: WorkspaceIndex) => void; availablePlatforms: Platform[]; onChoose: (candidate: TopicCandidate, batch: TopicBatch) => void; onStatus: (status: string) => void; onBatchBusy: (busy: boolean) => void; active: boolean }) {
   const showMessage = useMessage()
   const [data, setData] = useState<TopicWorkspace>(empty)
@@ -39,6 +44,9 @@ export function Topics({ onChoose, onStatus, onBatchBusy, active, availablePlatf
   const [images, setImages] = useState(false), [style, setStyle] = useState<ImageStyle>(defaultImageStyle)
   const [stylesByPlatform, setStylesByPlatform] = useState<PlatformStyleSelections>({})
   const [batchBusy, setBatchBusy] = useState(false), [submitting, setSubmitting] = useState(false), [retrying, setRetrying] = useState('')
+  const [canvasDialog, setCanvasDialog] = useState(false)
+  const [voiceConfigs, setVoiceConfigs] = useState<VoiceConfig[]>([])
+  const [canvasVoice, setCanvasVoice] = useState<CanvasProjectData['voice']>({ mode: 'local', configId: '', speaker: 'zh_female_vv_uranus_bigtts', speed: 1 })
   const submitRef = useRef(false), batchButtonRef = useRef<HTMLButtonElement>(null), refreshId = useRef(0)
   const topicRuns = data.topicRuns ?? []
   const linkedRecords = new Set(topicRuns.map(task => task.recordId).filter((id): id is string => Boolean(id)))
@@ -109,6 +117,24 @@ export function Topics({ onChoose, onStatus, onBatchBusy, active, availablePlatf
     } catch { setBatchError('无法创建文章任务，请检查工作空间。') }
     finally { setBatchBusy(false); onBatchBusy(false) }
   }
+  async function createCanvasBatch() {
+    if (!record || !selected.length || batchBusy) return
+    setBatchBusy(true); setMessage('')
+    try {
+      const result = await window.topicsApi.startCanvasBatch({ batchId: record.id, indexes: selected, voice: canvasVoice })
+      if (!result.ok) { setMessage(result.error); return }
+      showMessage(`${result.value.started} 个画布任务已加入队列${result.value.skipped ? `，跳过 ${result.value.skipped} 个已有任务` : ''}。`)
+      setCanvasDialog(false); setSelected([]); await refreshRecords()
+    } catch { setMessage('无法创建画布任务，请检查工作空间后重试。') }
+    finally { setBatchBusy(false) }
+  }
+  async function retryCanvas(id: string) {
+    if (retrying) return
+    setRetrying(id); setMessage('')
+    try { const result = await window.topicsApi.retryCanvas(id); if (!result.ok) setMessage(result.error); else await refreshRecords() }
+    catch { setMessage('无法重试画布任务，请检查工作空间。') }
+    finally { setRetrying('') }
+  }
   const recordCount = topicRuns.length + legacyRecords.length
   const statusLabels = {
     queued: '排队中', running: '生成中…', waiting: '等待处理',
@@ -144,16 +170,18 @@ export function Topics({ onChoose, onStatus, onBatchBusy, active, availablePlatf
           {record ? <>
             <Card className="topic-card topic-candidates-card">
               <div className="topic-batch-heading"><div><Checkbox aria-label="全选本组选题" checked={selected.length === record.batch.candidates.length && selected.length > 0} onCheckedChange={checked => setSelected(checked === true ? record.batch.candidates.map((_, index) => index) : [])}/><strong>选题明细</strong><span>已选 {selected.length} 项</span></div>
-                <Button type="button" ref={batchButtonRef} className="primary-button" disabled={!selected.length || batchBusy} onClick={() => { setChosen([...availablePlatforms]); setImages(false); setStyle(defaultImageStyle); setStylesByPlatform({}); setBatchError(''); setBatchFolderId(folderIndex.generationFolderId ?? folderIndex.defaultFolderId ?? null); drawerOrigin.current = 'batch'; setDrawer('batch') }}>批量创建文章</Button>
+                <div><Button type="button" variant="outline" disabled={!selected.length || batchBusy} onClick={() => { setCanvasDialog(true); void window.whiteboardApi.listVoiceConfigs().then(result => { if (result.ok) setVoiceConfigs(result.value); else setMessage(result.error) }).catch(() => setMessage('无法读取语音配置。')) }}>批量创建画布</Button>{' '}<Button type="button" ref={batchButtonRef} className="primary-button" disabled={!selected.length || batchBusy} onClick={() => { setChosen([...availablePlatforms]); setImages(false); setStyle(defaultImageStyle); setStylesByPlatform({}); setBatchError(''); setBatchFolderId(folderIndex.generationFolderId ?? folderIndex.defaultFolderId ?? null); drawerOrigin.current = 'batch'; setDrawer('batch') }}>批量创建文章</Button></div>
               </div>
               <table className="topic-candidate-table-view" aria-label="选题明细"><colgroup><col className="topic-select-column"/><col/><col className="topic-status-column"/><col className="topic-action-column"/></colgroup><thead><tr><th scope="col"><span className="sr-only">选择</span></th><th scope="col">选题</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead><tbody>{record.batch.candidates.map((candidate, index) => {
                 const task = data.tasks.find(item => item.batchId === record.id && item.index === index)
+                const canvasTask = data.canvasTasks?.find(item => item.batchId === record.id && item.index === index)
                 return <tr key={index}>
                   <td><Checkbox aria-label={`选择 ${candidate.title}`} checked={selected.includes(index)} onCheckedChange={checked => setSelected(items => checked === true ? [...items, index] : items.filter(item => item !== index))}/></td>
                   <td><div className="topic-candidate-body"><div className="topic-candidate-title"><strong>{candidate.title}</strong></div>
                     <p className="topic-candidate-angle">{candidate.angle}</p><details className="topic-candidate-detail"><summary>查看详情</summary><p>{candidate.reason}</p><p>推荐平台：{candidate.platforms.join('、') || '未指定'}（仅供参考）</p><p>待核事项：{candidate.pending.join('；') || '请核查事实与来源。'}</p>
                       {candidate.sourceIndexes.length > 0 && <div>参考来源：{candidate.sourceIndexes.map(n => { const source = record.batch.sources[n - 1]; return source && <Button variant="link" size="xs" key={n} className="topic-source-link" type="button" onClick={() => void openSource(source.url)}>{source.title}</Button> })}</div>}
                     </details>
+                    {canvasTask && <div role="status">画布：{({ queued: '排队中', running: '生成中', done: '已完成', failed: '失败', interrupted: '已中断' } as const)[canvasTask.status]} {canvasTask.status === 'running' && canvasTask.phase && canvasPhases[canvasTask.phase] ? `· ${canvasPhases[canvasTask.phase]}` : ''} {canvasTask.message && <span>{canvasTask.message}</span>} {['failed', 'interrupted'].includes(canvasTask.status) && <Button type="button" variant="link" size="xs" disabled={!!retrying} onClick={() => void retryCanvas(canvasTask.id)}>重试画布</Button>} {canvasTask.projectId && <Button type="button" variant="link" size="xs" onClick={() => { void window.whiteboardApi.canvasOpen().then(result => { if (!result.ok) setMessage(result.error) }).catch(() => setMessage('无法打开画布。')) }}>打开画布工程列表</Button>}</div>}
                   </div></td>
                   <td><Badge variant="secondary" className="topic-status-tag" data-status={task?.waiting ? 'waiting' : task?.status ?? 'idle'}>{task ? (task.waiting ? '等待处理' : { running: '创作中', done: '已完成', failed: '失败', interrupted: '已中断' }[task.status]) : '未加入'}</Badge></td>
                   <td><Button type="button" size="sm" className="topic-generate-candidate" disabled={batchBusy} aria-label={`生成文章：${candidate.title}`} onClick={() => onChoose(candidate, record.batch)}>生成</Button></td>
@@ -170,6 +198,12 @@ export function Topics({ onChoose, onStatus, onBatchBusy, active, availablePlatf
     </div>
 
     {notice && <div className="topic-toast" role="status">选题已加入队列。</div>}
+    <Dialog open={canvasDialog} onOpenChange={open => { if (!batchBusy) setCanvasDialog(open) }}><DialogContent><DialogHeader><DialogTitle>批量创建画布</DialogTitle><DialogDescription>已选 {selected.length} 个选题，最多同时生成 3 个工程。</DialogDescription></DialogHeader>
+      <label className="field">配音方式<select value={canvasVoice.mode === 'local' ? 'local' : canvasVoice.configId} onChange={event => setCanvasVoice(value => ({ ...value, mode: event.target.value === 'local' ? 'local' : 'cloud', configId: event.target.value === 'local' ? '' : event.target.value }))}><option value="local" disabled={document.documentElement.dataset.windowPlatform !== 'darwin'}>macOS 系统语音</option>{voiceConfigs.map(config => <option key={config.id} value={config.id}>{config.name}</option>)}</select></label>
+      {canvasVoice.mode === 'cloud' && <VoicePicker value={canvasVoice.speaker} onChange={speaker => setCanvasVoice(value => ({ ...value, speaker }))} configId={canvasVoice.configId} speed={canvasVoice.speed} disabled={batchBusy}/>}
+      <label className="field">语速<select value={canvasVoice.speed} onChange={event => setCanvasVoice(value => ({ ...value, speed: Number(event.target.value) }))}><option value={0.8}>较慢</option><option value={1}>标准</option><option value={1.2}>较快</option><option value={1.4}>快速</option></select></label>
+      {canvasVoice.mode === 'local' && document.documentElement.dataset.windowPlatform !== 'darwin' && <p>请先在设置中配置并选择云端语音。</p>}{message && <p role="alert">{message}</p>}<Button type="button" disabled={batchBusy || (canvasVoice.mode === 'local' && document.documentElement.dataset.windowPlatform !== 'darwin') || (canvasVoice.mode === 'cloud' && !voiceConfigs.some(config => config.id === canvasVoice.configId))} onClick={() => void createCanvasBatch()}>加入生成队列</Button>
+    </DialogContent></Dialog>
     <Sheet open={drawer !== null} onOpenChange={open => {
       if (!open && !submitRef.current && !batchBusy) setDrawer(null)
     }}>

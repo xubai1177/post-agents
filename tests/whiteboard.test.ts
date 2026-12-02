@@ -2,6 +2,32 @@ import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
 import { parseStoryboard, parseStoryboardWithWarnings, validateStoryboard } from '../src/main/features/whiteboard/storyboard'
 import { captionTimeline, subtitlesSrt } from '../src/main/features/whiteboard/timeline'
+import { compileScene } from '../src/main/features/whiteboard/scene-compiler'
+import { canvasOverallProgress } from '../src/renderer/src/features/canvas-overall-progress'
+import { canvasProjectUnavailable, queuedCanvasProjects } from '../src/main/features/whiteboard/canvas-queue-view'
+
+test('待生成和生成中的工程不可打开，生成完成后恢复可打开', () => {
+  const tasks = [{ id: 'task', title: '主题', status: 'queued' as const, recordId: 'record' }]
+  const records = [{ id: 'record', projectId: 'project', targetProjectId: null }]
+  assert.equal(queuedCanvasProjects(tasks, records, () => null)[0].projectId, 'project')
+  assert.equal(canvasProjectUnavailable('project', tasks, records, () => false), true)
+  assert.equal(canvasProjectUnavailable('project', [{ ...tasks[0], status: 'running' }], records, () => false), true)
+  assert.equal(canvasProjectUnavailable('project', [{ ...tasks[0], status: 'done' }], records, () => false), false)
+  assert.equal(canvasProjectUnavailable('project', [], records, () => true), true)
+  assert.deepEqual(queuedCanvasProjects([{ ...tasks[0], status: 'done' }], records, () => null), [])
+})
+
+test('工程整体进度随实际阶段推进，并结合图片与配音处理数量', () => {
+  assert.equal(canvasOverallProgress(null), 0)
+  assert.equal(canvasOverallProgress({ phase: 'analysis' }), 0)
+  assert.equal(canvasOverallProgress({ phase: 'narration' }), 16)
+  assert.equal(canvasOverallProgress({ phase: 'storyboard' }), 33)
+  assert.equal(canvasOverallProgress({ phase: 'review' }), 50)
+  assert.equal(canvasOverallProgress({ phase: 'images', images: { completed: 1, total: 2 }, voice: { completed: 1, total: 2 } }), 75)
+  assert.equal(canvasOverallProgress({ phase: 'voice', images: { completed: 2, total: 2 }, voice: { completed: 2, total: 2 } }), 83)
+  assert.equal(canvasOverallProgress({ phase: 'alignment' }), 83)
+  assert.equal(canvasOverallProgress({ phase: 'images', images: { completed: 0, total: 0 }, voice: { completed: 0, total: 0 } }), 83)
+})
 
 const beat = { narration: '第一句。', sticker: '一只手绘蓝色小鸟', elements: [{ type: 'text', text: '重点' }, { type: 'arrow', text: '指向' }] }
 const scene = { focus: '画面重点', layout: 'list', beats: [beat, beat] }
@@ -374,4 +400,107 @@ test('分镜校验和模型服务错误提供安全、可定位的提示', async
   assert.match(storyboardRequestError({ status: 429 }).message, /额度/)
   assert.match(storyboardRequestError({ code: 'ETIMEDOUT' }).message, /超时/)
   assert.doesNotMatch(storyboardRequestError({ message: 'private secret' }).message, /secret/)
+})
+
+test('模型提供旁白原文时由程序计算画面锚点，重复或不存在的原文给出提示', () => {
+  const input = { title: '同步', scenes: [{ focus: '例子', layout: 'list', beats: [{ narration: '想早睡，可继续刷手机。', sticker: '手机', stickerCueText: '可继续刷手机', elements: [{ type: 'text', text: '早睡', cueText: '想早睡' }, { type: 'text', text: '刷手机', cueText: '可继续刷手机' }] }] }] }
+  const result = parseStoryboardWithWarnings(JSON.stringify(input))
+  assert.equal(result.plan.scenes[0].beats[0].stickerCue, 1)
+  assert.deepEqual(result.plan.scenes[0].beats[0].elements.map(element => element.cue), [0, 1])
+  const ambiguous = { title: '同步', scenes: [{ focus: '例子', layout: 'list', beats: [{ narration: '手机响了，手机亮了。', sticker: '', elements: [{ type: 'text', text: '手机', cueText: '手机' }, { type: 'text', text: '不存在', cueText: '没有这句' }] }] }] }
+  const fallback = parseStoryboardWithWarnings(JSON.stringify(ambiguous))
+  assert.ok(fallback.warnings.some(message => message.includes('无法唯一定位')))
+  assert.ok(fallback.plan.scenes[0].beats[0].elements.every(element => element.cue === undefined))
+})
+
+test('故事布局支持纯图片节拍和承接旁白，列表布局也允许空元素', () => {
+  const beat = { narration: '演示开始，投影仪无法连接。', sticker: '焦急的讲解者、笔记本、断开的线和投影仪', stickerCueText: '投影仪无法连接', elements: [] }
+  const input = { title: '演示', scenes: [{ focus: '演示中的意外', layout: 'story', beats: [beat, { narration: '这时可以提前检查。', sticker: '', elements: [] }] }] }
+  const result = parseStoryboardWithWarnings(JSON.stringify(input))
+  assert.equal(result.plan.scenes[0].layout, 'story'); assert.equal(result.plan.scenes[0].beats[0].stickerCue, 1)
+  assert.deepEqual(result.plan.scenes[0].beats[1].elements, [])
+  assert.equal(validateStoryboard({ ...input, scenes: [{ ...input.scenes[0], layout: 'list' }] }).scenes[0].beats[0].elements.length, 0)
+  assert.throws(() => validateStoryboard({ ...input, scenes: [{ ...input.scenes[0], beats: [{ ...beat, sticker: '', stickerCueText: undefined }] }] }), /至少一张图片/)
+})
+
+test('各布局允许图片或旁白节拍无文字，同心图和空关系图安全回退', () => {
+  const imageBeat = { narration: '这是图片。', sticker: '一个人物', elements: [] }
+  const narrationBeat = { narration: '继续讲解。', sticker: '', elements: [] }
+  for (const layout of ['list', 'columns', 'steps', 'spotlight', 'diagram', 'concentric']) {
+    const raw = JSON.stringify({ title: '测试', scenes: [{ focus: '画面', layout, beats: [imageBeat, narrationBeat] }] })
+    const result = parseStoryboardWithWarnings(raw), scene = result.plan.scenes[0]
+    assert.equal(scene.beats[0].sticker, '一个人物')
+    assert.equal(scene.beats[1].narration, '继续讲解。')
+    assert.deepEqual(scene.beats.map(beat => beat.elements), [[], []])
+    if (layout === 'diagram' || layout === 'concentric') assert.equal(scene.layout, 'list')
+    assert.doesNotThrow(() => compileScene({ ...scene, beats: scene.beats.map(beat => ({ ...beat, image: beat.sticker ? { dataURL: 'x', width: 100, height: 100 } : undefined, start: 0, duration: 1 })) }))
+  }
+})
+
+test('模型遗漏元素数组或拆分故事时保留图片和纯旁白', () => {
+  const beats = Array.from({ length: 5 }, (_, index) => ({ narration: `旁白${index}。`, sticker: index === 0 ? '人物' : '', ...(index === 1 ? {} : { elements: [] }) }))
+  const result = parseStoryboardWithWarnings(JSON.stringify({ title: '测试', scenes: [{ focus: '故事', layout: 'story', beats }] }))
+  assert.equal(result.plan.scenes.length, 2)
+  assert.equal(result.plan.scenes[0].layout, 'story')
+  assert.equal(result.plan.scenes[1].layout, 'list')
+  assert.equal(result.plan.scenes[1].beats[0].narration, '旁白4。')
+  assert.deepEqual(result.plan.scenes[0].beats[1].elements, [])
+  assert.ok(result.warnings.some(message => message.includes('未提供绘制元素')))
+  assert.throws(() => parseStoryboardWithWarnings(JSON.stringify({ title: '测试', scenes: [{ focus: '画面', layout: 'list', beats: [{ narration: '旁白。', sticker: '', elements: '错误' }] }] })), /元素必须是数组/)
+})
+
+test('重新生成时升级旧默认提示词并保留自定义提示词', async () => {
+  const { defaultWhiteboardGenerationConfig, previousDefaultAnalysisPrompt, previousDefaultNarrationPrompt, previousDefaultReviewPrompt, upgradeDefaultWhiteboardGenerationConfig } = await import('../src/shared/whiteboard-generation')
+  const { defaultStoryboardPrompt, previousEmptyBeatStoryboardPrompt } = await import('../src/shared/whiteboard-storyboard-default')
+  const saved = { ...defaultWhiteboardGenerationConfig, storyboard: previousEmptyBeatStoryboardPrompt }
+  assert.equal(upgradeDefaultWhiteboardGenerationConfig(saved).storyboard, defaultStoryboardPrompt)
+  assert.equal(upgradeDefaultWhiteboardGenerationConfig({ ...saved, storyboard: '我的自定义要求' }).storyboard, '我的自定义要求')
+  assert.equal(upgradeDefaultWhiteboardGenerationConfig({ ...saved, review: previousDefaultReviewPrompt }).review, defaultWhiteboardGenerationConfig.review)
+  assert.equal(upgradeDefaultWhiteboardGenerationConfig({ ...saved, review: '自定义审阅要求' }).review, '自定义审阅要求')
+  const legacy = { ...saved, analysis: previousDefaultAnalysisPrompt, narration: previousDefaultNarrationPrompt }
+  assert.equal(upgradeDefaultWhiteboardGenerationConfig(legacy).analysis, defaultWhiteboardGenerationConfig.analysis)
+  assert.equal(upgradeDefaultWhiteboardGenerationConfig(legacy).narration, defaultWhiteboardGenerationConfig.narration)
+  assert.equal(upgradeDefaultWhiteboardGenerationConfig({ ...legacy, analysis: '自定义策划', narration: '自定义讲解' }).analysis, '自定义策划')
+  assert.equal(upgradeDefaultWhiteboardGenerationConfig({ ...legacy, analysis: '自定义策划', narration: '自定义讲解' }).narration, '自定义讲解')
+  assert.equal(saved.storyboard, previousEmptyBeatStoryboardPrompt)
+})
+
+test('素材透明边界只移除完全透明的边缘并保留所有可见像素', async () => {
+  const { visibleBitmapBounds } = await import('../src/main/features/whiteboard/sticker-background')
+  const width = 8, height = 6, pixels = Buffer.alloc(width * height * 4)
+  pixels[(2 * width + 3) * 4 + 3] = 255
+  pixels[(4 * width + 6) * 4 + 3] = 1
+  assert.deepEqual(visibleBitmapBounds(pixels, width, height), { x: 3, y: 2, width: 4, height: 3 })
+  assert.equal(visibleBitmapBounds(Buffer.alloc(4 * 4 * 4), 4, 4), null)
+  assert.equal(visibleBitmapBounds(Buffer.alloc(1), 4, 4), null)
+})
+
+test('空图形保留，空文字移除后关系索引仍指向原节点', () => {
+  const input = { title: '测试', scenes: [{ focus: '关系', layout: 'diagram', beats: [{ narration: '先后顺序。', sticker: '', elements: [{ type: 'text', text: '' }, { type: 'box', text: '开始' }, { type: 'arrow', text: '' }, { type: 'circle' }] }], relations: [{ from: { beat: 0, element: 1 }, to: { beat: 0, element: 3 } }] }] }
+  const result = parseStoryboardWithWarnings(JSON.stringify(input))
+  assert.deepEqual(result.plan.scenes[0].beats[0].elements.map(item => item.text), ['开始', '', ''])
+  assert.deepEqual(result.plan.scenes[0].relations?.[0].from, { beat: 0, element: 0 })
+  assert.deepEqual(result.plan.scenes[0].relations?.[0].to, { beat: 0, element: 2 })
+  assert.ok(result.warnings.some(message => message.includes('空文字')))
+  const compiled = compileScene({ ...result.plan.scenes[0], beats: result.plan.scenes[0].beats.map(item => ({ ...item, start: 0, duration: 5 })) })
+  assert.equal(compiled.elements.some(item => item.type === 'text' && !item.text), false)
+})
+
+test('同一个分镜元素生成的文字和强调标记具有同一组标识', () => {
+  const compiled = compileScene({ focus: '标题', layout: 'list', beats: [{ start: 0, duration: 3, elements: [{ type: 'text', text: '重点', emphasis: 'highlight' }, { type: 'box', text: '节点' }] }] })
+  const mark = compiled.elements.findIndex(item => item.type === 'rectangle' && item.backgroundColor === '#ffec99')
+  const text = compiled.elements.findIndex(item => item.text === '重点')
+  assert.ok(compiled.groupOf[mark]); assert.equal(compiled.groupOf[mark], compiled.groupOf[text])
+  assert.notEqual(compiled.groupOf[text], compiled.groupOf[compiled.elements.findIndex(item => item.text === '节点')])
+})
+
+test('模型字体只接受内置字体，未知字体降级并提示', () => {
+  const input = { title: '测试', subtitleFont: 'wenkai', scenes: [{ focus: '标题', titleFont: 'marker', layout: 'list', beats: [{ narration: '讲解内容。', sticker: '', elements: [{ type: 'text', text: '重点', font: 'smiley' }, { type: 'text', text: '说明', font: 'xiaolai' }] }] }] }
+  const result = parseStoryboardWithWarnings(JSON.stringify(input))
+  assert.equal(result.plan.subtitleFont, 'wenkai'); assert.equal(result.plan.scenes[0].titleFont, 'marker')
+  assert.deepEqual(result.plan.scenes[0].beats[0].elements.map(item => item.font), ['smiley', 'xiaolai'])
+  const bad = structuredClone(input); bad.subtitleFont = 'unknown'; bad.scenes[0].titleFont = 'unknown'; bad.scenes[0].beats[0].elements[0].font = 'unknown'
+  const fallback = parseStoryboardWithWarnings(JSON.stringify(bad))
+  assert.equal(fallback.plan.subtitleFont, undefined); assert.equal(fallback.plan.scenes[0].titleFont, undefined)
+  assert.equal(fallback.plan.scenes[0].beats[0].elements[0].font, undefined); assert.ok(fallback.warnings.length >= 3)
 })

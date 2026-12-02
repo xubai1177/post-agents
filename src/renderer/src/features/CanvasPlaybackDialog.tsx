@@ -5,7 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { playbackPage, type CanvasPlaybackMedia } from '../../../shared/canvas-playback'
 import type { CanvasProjectData } from '../../../shared/canvas-project'
 import { drawCaption } from './canvas-subtitles'
-import { loadCanvasFonts } from './canvas-free-fonts'
+import { loadCanvasFonts, subtitleFont } from './canvas-free-fonts'
 
 type Props = { open: boolean; onOpenChange: (open: boolean) => void; projectId: string; revision: string; data: CanvasProjectData; dirty: boolean; scope: 'current' | 'all'; autoExport: boolean; images: Map<string, HTMLImageElement>; paint: (canvas: HTMLCanvasElement, panel: CanvasProjectData['panels'][number], time: number, schedule?: { item: { id: string }; start: number; end: number; previousEnd: number }[]) => void; onBusy: (busy: boolean) => void }
 export function CanvasPlaybackDialog({ open, onOpenChange, projectId, revision, data, dirty, scope, autoExport, images, paint, onBusy }: Props) {
@@ -23,7 +23,7 @@ export function CanvasPlaybackDialog({ open, onOpenChange, projectId, revision, 
     if (!open) return
     const serial = ++fetchId.current; setMedia(null); setError(''); setLoading(true)
     const value = snapshot.current, chosen = startScope.current === 'current' ? { ...value, panels: [value.panels[active.current]], activePanel: 0 } : value
-    void Promise.all([window.canvasApi.playbackMedia(projectId, chosen, subtitles), loadCanvasFonts(chosen.panels.flatMap(panel => panel.items))]).then(([result]) => { if (serial !== fetchId.current) return; if (result.ok) setMedia(result.value); else setError(result.error) }).catch(() => { if (serial === fetchId.current) setError('无法准备预览，请重试。') }).finally(() => { if (serial === fetchId.current) setLoading(false) })
+    void Promise.all([window.canvasApi.playbackMedia(projectId, chosen, subtitles), loadCanvasFonts([...chosen.panels.flatMap(panel => panel.items), ...(subtitles ? [{ kind: 'text', fontFamily: chosen.subtitles.fontFamily ?? subtitleFont }] : [])])]).then(([result]) => { if (serial !== fetchId.current) return; if (result.ok) setMedia(result.value); else setError(result.error) }).catch(() => { if (serial === fetchId.current) setError('无法准备预览，请重试。') }).finally(() => { if (serial === fetchId.current) setLoading(false) })
     return () => { fetchId.current++ }
   }, [open, projectId, subtitles])
   useEffect(() => { if (!playing || !media) { clock.current = null; return }; let frame = 0; const tick = (now: number) => { if (clock.current !== null) { const delta = (now - clock.current) / 1000; setTime(value => Math.min(media.schedule.duration, value + delta)) }; clock.current = now; frame = requestAnimationFrame(tick) }; frame = requestAnimationFrame(tick); return () => cancelAnimationFrame(frame) }, [playing, media])
@@ -58,7 +58,7 @@ export function CanvasPlaybackDialog({ open, onOpenChange, projectId, revision, 
       if (!started.value) { setProgress(''); return }
       const { jobId, frames, media: exportMedia } = started.value; job.current = jobId
       if (cancel.current) return
-      await Promise.all([loadCanvasFonts(snapshot.current.panels.flatMap(panel => panel.items)), ...[...images.values()].map(image => image.decode())])
+      await Promise.all([loadCanvasFonts([...snapshot.current.panels.flatMap(panel => panel.items), ...(subtitles ? [{ kind: 'text', fontFamily: snapshot.current.subtitles.fontFamily ?? subtitleFont }] : [])]), ...[...images.values()].map(image => image.decode())])
       const frameCanvas = document.createElement('canvas')
       for (let index = 0; index < frames; index++) {
         if (cancel.current) return

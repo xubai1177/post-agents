@@ -14,6 +14,15 @@ buildSync({ stdin: { contents: `export * from './src/main/features/whiteboard/ca
 const api = require(output)
 after(() => rm(bundleDir, { recursive: true, force: true }))
 function wav() { const data = Buffer.alloc(4800), h = Buffer.alloc(44); h.write('RIFF'); h.writeUInt32LE(data.length + 36,4); h.write('WAVEfmt ',8); h.writeUInt32LE(16,16); h.writeUInt16LE(1,20); h.writeUInt16LE(1,22); h.writeUInt32LE(24000,24); h.writeUInt32LE(48000,28); h.writeUInt16LE(2,32); h.writeUInt16LE(16,34); h.write('data',36); h.writeUInt32LE(data.length,40); return Buffer.concat([h,data]) }
+test('默认浅木纹的空画布仍不能导出空视频', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-empty-wood-')), sender = new EventEmitter(); sender.id = 4321; sender.isDestroyed = () => false
+  try {
+    const image = `data:image/png;base64,${(await readFile('src/renderer/public/canvas-backgrounds/light-birch.png')).toString('base64')}`
+    const data = { version: 1, name: '空工程', panels: [{ id: randomUUID(), name: '画布 1', narration: '', holdSeconds: 2, items: [], background: { color: '#f5e7d0', image, name: '浅木纹', mode: 'cover', scale: 1, x: .5, y: .5 }, ratio: 'landscape' }], assets: [], activePanel: 0, pen: 'none' }
+    const project = await api.saveCanvasProject(root, null, null, data)
+    await assert.rejects(api.startCanvasMovie(sender, root, project.id, project.revision, data, true), /没有内容/)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
 test('隔离工程可生成带音轨的 MP4，并保护既有文件', { skip: process.env.CANVAS_REAL_MOVIE !== '1' }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'canvas-movie-workspace-')), sender = new EventEmitter(); sender.id = 12345; sender.isDestroyed = () => false
   try {

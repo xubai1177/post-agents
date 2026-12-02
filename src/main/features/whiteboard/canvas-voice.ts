@@ -67,31 +67,48 @@ export function splitCanvasNarration(text: string): string[] {
   if (part.trim()) result.push(part.trim())
   return result
 }
-export async function generateCanvasVoice(root: string, id: string, revision: string, panelId: string, localSynthesis: typeof synthesizeLocalVoice = synthesizeLocalVoice, input?: unknown): Promise<void> {
+export async function generateCanvasVoice(root: string, id: string, revision: string, panelId: string, localSynthesis: typeof synthesizeLocalVoice = synthesizeLocalVoice, input?: unknown, generation = false): Promise<void> {
   if (!uuid.test(panelId) || !/^[a-f0-9]{64}$/.test(revision)) throw new Error('白板视频：画布或工程版本无效。')
   const lock = `${root}:${id}`; if (running.has(lock)) throw new Error('白板视频：配音正在生成，请稍后重试。'); running.add(lock)
   let temp = ''
   try {
-    const project = await loadCanvasProject(root, id); if (project.revision !== revision) throw new Error('白板视频：工程已在外部修改，请重新打开后再生成。')
+    const project = await loadCanvasProject(root, id)
     const draft = input === undefined ? null : canvasVoiceSnapshotSchema.parse(input)
+    if (project.revision !== revision && !generation) throw new Error('白板视频：工程已在外部修改，请重新打开后再生成。')
+    if (generation && !draft) throw new Error('白板视频：缺少配音生成快照。')
     const panel = (draft ?? project).panels.find(item => item.id === panelId); if (!panel?.narration.trim()) throw new Error('白板视频：请先输入旁白。')
     const voice = draft?.voice ?? project.voice
     const config = await configFor(voice), dir = await folder(root, id), digest = signature(panel.narration, voice, config)
+    const matchesCurrent = async (current: typeof project) => {
+      const currentPanel = current.panels.find(item => item.id === panelId)
+      return !!currentPanel && signature(currentPanel.narration, current.voice, await configFor(current.voice)) === digest
+    }
+    if (generation && !await matchesCurrent(project)) throw new Error('白板视频：旁白或配音设置已更改，请重新生成。')
     temp = join(dir, `build-${randomUUID()}`); await mkdir(temp, { mode: 0o700 })
     const text = panel.narration.replace(/[\r\n\t]+/g, ' ').trim()
-    const segments: { text: string; audioPath: string }[] = []
-    for (const [index, part] of splitCanvasNarration(text).entries()) {
-      const sound = config ? await synthesizeVolcengine(config.provider, part, voice.speaker, voice.speed, new AbortController().signal, fetch, async () => config.key, config.url) : await localSynthesis(part, voice.speed, temp, new AbortController().signal)
-      const audioPath = join(temp, `voice-${index}.wav`)
-      await writeFile(audioPath, sound, { flag: 'wx', mode: 0o600 })
-      segments.push({ text: part, audioPath })
+    const parts = splitCanvasNarration(text)
+    const segments: { text: string; audioPath: string }[] = new Array(parts.length)
+    let nextPart = 0
+    const synthesize = async () => {
+      while (nextPart < parts.length) {
+        const index = nextPart++, part = parts[index]
+        const sound = config ? await synthesizeVolcengine(config.provider, part, voice.speaker, voice.speed, new AbortController().signal, fetch, async () => config.key, config.url) : await localSynthesis(part, voice.speed, temp, new AbortController().signal)
+        const audioPath = join(temp, `voice-${index}.wav`)
+        await writeFile(audioPath, sound, { flag: 'wx', mode: 0o600 })
+        segments[index] = { text: part, audioPath }
+      }
     }
+    // Settle all workers before deleting their temporary files if one fails.
+    const workers = await Promise.allSettled(Array.from({ length: Math.min(config ? 3 : 1, parts.length) }, () => synthesize()))
+    const failed = workers.find(result => result.status === 'rejected')
+    if (failed?.status === 'rejected') throw failed.reason
     const timeline = await prepareAudioTimeline([{ beats: [{ segments }] }], temp), audioInfo = await lstat(timeline.audioPath)
     if (audioInfo.size > 30_000_000) throw new Error('白板视频：配音超过大小限制，请缩短旁白。')
     const wav = await readFile(timeline.audioPath), duration = wav.readUInt32LE(40) / wav.readUInt32LE(28)
     const captions = timeline.segments.map(({ text, start, duration }) => ({ text, start, duration }))
     await withCanvasProjectLock(root, id, async () => {
-      if ((await loadCanvasProject(root, id)).revision !== revision) throw new Error('白板视频：生成期间工程已修改，请重新打开后重试。')
+      const current = await loadCanvasProject(root, id)
+      if (generation ? !await matchesCurrent(current) : current.revision !== revision) throw new Error('白板视频：生成期间工程已修改，请重新打开后重试。')
       if (signature(panel.narration, voice, await configFor(voice)) !== digest) throw new Error('白板视频：语音配置已改变，请重新生成。')
       const supersededDraft = draft ? null : await record(dir, panelId, digest).catch(() => null)
       const previous = await record(dir, panelId, draft ? digest : undefined).catch(() => null), audio = `${randomUUID()}.wav`, audioPath = join(dir, audio), indexTemp = join(temp, 'index.json')

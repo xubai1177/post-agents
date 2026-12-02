@@ -149,3 +149,20 @@ test('未保存旁白和新画布可生成配音，旧版本配音仍可恢复',
     assert.equal((await api.canvasVoiceStatuses(root, project.id, snapshot))[0].state, 'ready')
   } finally { await rm(root, { recursive: true, force: true }) }
 })
+
+
+test('自动生成配音允许图片更新，但拒绝生成期间修改旁白', async () => {
+ const root = await mkdtemp(join(tmpdir(), 'canvas-voice-overlap-'))
+ try {
+  let project = await api.saveCanvasProject(root, null, null, input()), panel = project.panels[0]
+  const snapshot = { voice: project.voice, panels: project.panels.map(({ id, narration }) => ({ id, narration })) }
+  await api.generateCanvasVoice(root, project.id, project.revision, panel.id, async () => {
+   project = await api.saveCanvasProject(root, project.id, project.revision, { ...project, name: '图片已更新' }); return wav()
+  }, snapshot, true)
+  assert.equal((await api.canvasVoiceStatuses(root, project.id, project))[0].state, 'ready')
+  await assert.rejects(api.generateCanvasVoice(root, project.id, project.revision, panel.id, async () => {
+   project = await api.saveCanvasProject(root, project.id, project.revision, { ...project, panels: project.panels.map(p => p.id === panel.id ? { ...p, narration: '新的旁白。' } : p) }); return wav()
+  }, snapshot, true), /生成期间工程已修改/)
+  assert.notEqual((await api.canvasVoiceStatuses(root, project.id, project))[0].state, 'ready')
+ } finally { await rm(root, { recursive: true, force: true }) }
+})
