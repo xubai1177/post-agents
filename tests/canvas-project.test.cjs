@@ -144,3 +144,25 @@ test('文字字体与排版属性保存后恢复，并校验取值', async () =>
     await assert.rejects(store.saveCanvasProject(root, saved.id, saved.revision, input))
   } finally { await rm(root, { recursive: true, force: true }) }
 })
+
+test('复制工程包含独立配音，删除只处理指定工程', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-project-actions-'))
+  try {
+    const { mkdir } = require('node:fs/promises')
+    const original = await store.saveCanvasProject(root, null, null, data())
+    const voice = join(root, '白板画布工程', `${original.id}-voice`)
+    await mkdir(voice)
+    const audio = `${randomUUID()}.wav`
+    await writeFile(join(voice, audio), 'voice')
+    const copy = await store.duplicateCanvasProject(root, original.id)
+    assert.notEqual(copy.id, original.id)
+    assert.equal(copy.name, '测试工程 副本')
+    assert.deepEqual(copy.panels, original.panels)
+    assert.equal(await readFile(join(root, '白板画布工程', `${copy.id}-voice`, audio), 'utf8'), 'voice')
+    await store.deleteCanvasProject(root, original.id, path => rm(path, { recursive: true }))
+    await assert.rejects(store.loadCanvasProject(root, original.id))
+    assert.equal((await store.loadCanvasProject(root, copy.id)).name, copy.name)
+    assert.equal(await readFile(join(root, '白板画布工程', `${copy.id}-voice`, audio), 'utf8'), 'voice')
+    await assert.rejects(store.deleteCanvasProject(root, '../invalid', path => rm(path, { recursive: true })), /编号无效/)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})

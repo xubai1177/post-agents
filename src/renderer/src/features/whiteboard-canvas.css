@@ -371,3 +371,4 @@ html[data-window-platform="darwin"] .wb-canvas-header{padding-left:78px}
 .wb-library-card:disabled,.wb-library-card-pending{opacity:1;cursor:not-allowed}
 .wb-library-card-pending:hover{border-color:var(--border);background:var(--card)}
 .wb-bg-category > button { margin-top: 10px; }
+.wb-project-card-wrap{position:relative;min-width:0}.wb-project-card-wrap>.wb-library-card{width:100%;height:100%;padding-right:48px}.wb-project-menu-button{position:absolute;right:8px;top:50%;transform:translateY(-50%)}

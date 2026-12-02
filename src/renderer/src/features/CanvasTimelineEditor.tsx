@@ -34,8 +34,8 @@ export function CanvasTimelineEditor({ projectId, revision, dirty, onBusy, data,
   // Voice media depends on narration and voice settings; drawing timing is calculated locally.
   }, [signature])
   const clip = media?.media.find(value => value.panelId === panel.id), voiceDuration = media?.schedule.panels[0] ? media.schedule.panels[0].voiceEnd : 0
-  const timingKey = JSON.stringify(panel.items.map(({ id, duration, drawOrder, wait, cueOffset }) => [id, duration, drawOrder, wait, cueOffset]))
-  const timings = useMemo(() => { const voice = clip ? [{ panelId: panel.id, state: 'ready' as const, duration: voiceDuration, captions: clip.captions }] : []; const schedule = buildCanvasPlaybackSchedule([panel], voice, true); return schedule.ok ? schedule.panels[0].items as CanvasTiming<Item>[] : canvasTimeline(panel.items) }, [panel.id, timingKey, panel.narration, panel.cueNarration, panel.holdSeconds, clip, voiceDuration])
+  const timingKey = JSON.stringify(panel.items.map(({ id, duration, drawOrder, wait, cueOffset, hidden, hideAt }) => [id, duration, drawOrder, wait, cueOffset, hidden, hideAt]))
+  const timings = useMemo(() => { const voice = clip ? [{ panelId: panel.id, state: 'ready' as const, duration: voiceDuration, captions: clip.captions }] : []; const schedule = buildCanvasPlaybackSchedule([panel], voice, true); return schedule.ok ? schedule.panels[0].items as CanvasTiming<Item>[] : canvasTimeline(panel.items.filter(item => !item.hidden)) }, [panel.id, timingKey, panel.narration, panel.cueNarration, panel.holdSeconds, clip, voiceDuration])
   const entries = useMemo(() => { const current = new Map(panel.items.map(item => [item.id, item])); return timings.map(entry => ({ ...entry, item: current.get(entry.item.id)! })) }, [timings, panel.items])
   const drawingEnd = entries.at(-1)?.end ?? 0
   const holdStart = Math.max(drawingEnd, voiceDuration), duration = holdStart || panel.holdSeconds, width = Math.max(520, (Math.max(duration, 3) + 1) * zoom)

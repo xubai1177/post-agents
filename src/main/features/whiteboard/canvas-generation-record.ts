@@ -20,7 +20,15 @@ export async function loadGenerationRecord(root: string, id: string): Promise<Ca
   const path = join(await directory(root), `${id}.json`), info = await lstat(path); if (!info.isFile() || info.isSymbolicLink() || info.size > 2_000_000) throw new Error('白板视频：生成记录无效或过大。')
   const record = schema.parse(JSON.parse(await readFile(path, 'utf8'))); if (record.id !== id) throw new Error('白板视频：生成记录无效。'); if (record.storyboard) validateStoryboard(record.storyboard); return record
 }
+const listings = new Map<string, Promise<CanvasGenerationRecord[]>>()
 export async function listGenerationRecords(root: string): Promise<CanvasGenerationRecord[]> {
+  const existing = listings.get(root)
+  if (existing) return existing
+  const listing = readGenerationRecords(root)
+  listings.set(root, listing)
+  try { return await listing } finally { if (listings.get(root) === listing) listings.delete(root) }
+}
+async function readGenerationRecords(root: string): Promise<CanvasGenerationRecord[]> {
   const dir = await directory(root), names = (await readdir(dir)).filter(name => name.endsWith('.json') && uuid.test(name.slice(0, -5)))
   const records = await Promise.all(names.map(async name => { try { return await loadGenerationRecord(root, name.slice(0, -5)) } catch { return null } }))
   return records.filter((record): record is CanvasGenerationRecord => record !== null).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))

@@ -166,3 +166,42 @@ test('自动生成配音允许图片更新，但拒绝生成期间修改旁白',
   assert.notEqual((await api.canvasVoiceStatuses(root, project.id, project))[0].state, 'ready')
  } finally { await rm(root, { recursive: true, force: true }) }
 })
+
+test('旧长字幕读取时分段，人工调整后保留时间且不改配音', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-old-caption-'))
+  try {
+    const data = input()
+    data.panels[0].narration = '打开公积金服务平台，输入身份证号码和密码，然后查询每个月的缴存记录。'
+    const project = await api.saveCanvasProject(root, null, null, data)
+    const panel = project.panels[0]
+    await api.generateCanvasVoice(root, project.id, project.revision, panel.id, async () => wav())
+    const indexPath = join(root, '白板画布工程', `${project.id}-voice`, `${panel.id}.json`)
+    const record = JSON.parse(await readFile(indexPath, 'utf8'))
+    record.captions = [{ text: panel.narration, start: 0, duration: record.duration }]
+    await writeFile(indexPath, JSON.stringify(record))
+    const one = { ...project, panels: [panel], activePanel: 0 }
+    const before = await api.canvasPlaybackMedia(root, project.id, one, true)
+    const captions = before.media[0].captions
+    assert.ok(captions.length > 1)
+    assert.equal(captions.map(item => item.text).join(''), panel.narration)
+    const next = captions.map((item, index) => index === 0 ? { ...item, duration: item.duration / 2 } : item)
+    await api.updateCanvasCaptionTimes(root, project.id, project.revision, panel.id, captions, next)
+    const after = await api.canvasPlaybackMedia(root, project.id, one, true)
+    assert.deepEqual(after.media[0].captions, next)
+    assert.equal(after.media[0].audio, before.media[0].audio)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('图层隐藏和播放消失时间保存后重新读取，旧元素默认可见', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-item-visibility-'))
+  try {
+    const data = input()
+    const item = { id: randomUUID(), kind: 'text', x: .1, y: .1, w: .3, h: .2, color: '#333333', lineWidth: 2, size: 30, text: '示例', duration: 2 }
+    data.panels[0].items = [item, { ...item, id: randomUUID(), hidden: true, hideAt: 3.5 }]
+    const saved = await api.saveCanvasProject(root, null, null, data)
+    const loaded = await api.loadCanvasProject(root, saved.id)
+    assert.equal(loaded.panels[0].items[0].hidden, undefined)
+    assert.equal(loaded.panels[0].items[1].hidden, true)
+    assert.equal(loaded.panels[0].items[1].hideAt, 3.5)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})

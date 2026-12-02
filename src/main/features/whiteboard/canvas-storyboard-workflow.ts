@@ -42,7 +42,7 @@ export async function runStoryboardWorkflow(root: string, record: CanvasGenerati
   const ratio = target ? target.panels[target.activePanel].ratio : 'landscape'
   const visualPreview = storyboardVisualPreview(validateStoryboard(record.storyboard), ratio)
   if (!record.review) {
-    try { record.review = await stage('review', `用户输入：\n${record.topic}\n\n内容分析：\n${record.analysis}\n\n讲解稿：\n${record.narration}\n\n分镜：\n${JSON.stringify(record.storyboard)}\n\n预计排版（画布比例 ${ratio}；坐标为整张画布百分比，内容区在横向约 5.2% 至 94.8%、纵向约 17.6% 至 83.8%；图片按临时 3:2 比例估算，实际尺寸可能不同）：\n${JSON.stringify(visualPreview)}\n请结合讲解逐张判断主次、图片和文字的表达、空间利用及碰撞提示，不要依靠固定的数量或占比判断。`) }
+    try { record.review = await stage('review', `用户输入：\n${record.topic}\n\n内容分析：\n${record.analysis}\n\n讲解稿：\n${record.narration}\n\n分镜：\n${JSON.stringify(record.storyboard)}\n\n预计排版（画布比例 ${ratio}；坐标为整张画布百分比，内容区在横向约 5.2% 至 94.8%、纵向约 17.6% 至 83.8%；图片按临时 3:2 比例估算，实际尺寸可能不同）：\n${JSON.stringify(visualPreview)}\n请结合讲解逐张检查：是否有能帮助理解的主视觉，是否不必要地堆砌文字，开场是否会空白，长旁白是否缺少对应的画面变化，以及布局碰撞。指出具体场景和可执行的修改建议；关系或数据适合图解时不必强行生图，不要依靠固定的数量或占比判断。`) }
     catch (error) { if (cancelled() || error instanceof GenerationPersistenceError) throw error; record.review = '检查未完成，请人工核查内容和画面。'; record.warnings.push(record.review) }
     await persist(root, record)
   }

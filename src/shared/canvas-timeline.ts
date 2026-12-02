@@ -1,5 +1,9 @@
 /** Layer order stays in the source array; drawOrder only affects the animation. */
-export interface TimedCanvasItem { id: string; duration: number; drawOrder?: number; wait?: number; cueOffset?: number }
+export interface TimedCanvasItem { id: string; duration: number; drawOrder?: number; wait?: number; cueOffset?: number; hidden?: boolean; hideAt?: number }
+/** Visibility is evaluated against local page playback time; editing ignores timed disappearance. */
+export function canvasItemVisible(item: { hidden?: boolean; hideAt?: number }, time: number | null): boolean {
+  return !item.hidden && (time === null || item.hideAt === undefined || time < item.hideAt)
+}
 export interface CanvasTiming<T extends TimedCanvasItem> { item: T; start: number; end: number; wait: number; previousEnd: number }
 export function canvasTimeline<T extends TimedCanvasItem>(items: T[], anchors?: Map<string, number>): CanvasTiming<T>[] {
   const ordered = items.map((item, index) => ({ item, index })).sort((a, b) => (a.item.drawOrder ?? a.index) - (b.item.drawOrder ?? b.index) || a.index - b.index)
@@ -124,7 +128,8 @@ export function buildCanvasPlaybackSchedule(panels: CanvasPlaybackPanel[], voice
         }
       }
     }
-    const items = anchors.size ? anchoredCanvasTimeline(panel.items, anchors, duration) : canvasTimeline(panel.items), drawingDuration = items.at(-1)?.end ?? 0
+    const visibleItems = panel.items.filter(item => !item.hidden)
+    const items = anchors.size ? anchoredCanvasTimeline(visibleItems, anchors, duration) : canvasTimeline(visibleItems), drawingDuration = items.at(-1)?.end ?? 0
     const drawingEnd = start + drawingDuration, voiceEnd = start + duration
     // A static empty canvas still needs its configured display time.
     const holdStart = Math.max(drawingEnd, voiceEnd), end = holdStart + (holdStart === start ? panel.holdSeconds : 0)

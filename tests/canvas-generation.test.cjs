@@ -320,3 +320,24 @@ test('AI 的标题、元素和字幕字体随生成结果保存，缺省使用�
  assert.equal(fallback.subtitles.backgroundColor, '#fffaf1')
  assert.ok(fallback.panels.every(panel => panel.background.name === '浅木纹' && panel.background.image?.startsWith('data:image/png;base64,')))
 })
+
+test('多次重新生成及图片保存失败时保留工程已有素材', async () => {
+ const root = await mkdtemp(join(tmpdir(), 'canvas-preserve-assets-'))
+ try {
+  const original = api.storyboardToCanvas(plan, new Map()).data
+  original.assets = [{ ...asset, name: '原有素材' }]
+  let project = await api.saveCanvasProject(root, null, null, original)
+  let sequence = 0
+  const deps = { storyboard: model, image: async () => ({ ...await picture(), asset: { ...asset, name: `新素材${++sequence}` } }), save: api.saveCanvasProject, voice: async () => {}, workflow: async () => model() }
+  for (let i = 0; i < 2; i++) {
+   await api.generateCanvasProject(root, '主题', () => {}, deps, project.voice, undefined, { id: project.id, revision: project.revision })
+   project = await api.loadCanvasProject(root, project.id)
+  }
+  assert.deepEqual(project.assets.map(value => value.name), ['原有素材', '新素材1', '新素材2', '新素材3', '新素材4'])
+  let saves = 0
+  const failing = { ...deps, save: async (...args) => { if (++saves === 2) throw Error('模拟保存失败'); return api.saveCanvasProject(...args) } }
+  await api.generateCanvasProject(root, '主题', () => {}, failing, project.voice, undefined, { id: project.id, revision: project.revision })
+  const reopened = await api.loadCanvasProject(root, project.id)
+  assert.deepEqual(reopened.assets.map(value => value.name), project.assets.map(value => value.name))
+ } finally { await rm(root, { recursive: true, force: true }) }
+})

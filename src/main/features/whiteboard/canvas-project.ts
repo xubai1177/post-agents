@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { link, lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { copyFile, link, lstat, mkdir, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { canvasProjectDataSchema, type CanvasProject, type CanvasProjectSummary } from '../../../shared/canvas-project'
 
@@ -59,6 +59,35 @@ export async function listCanvasProjects(root: string): Promise<CanvasProjectSum
   try { return await listing } finally { if (listings.get(dir) === listing) listings.delete(dir) }
 }
 export async function loadCanvasProject(root: string, id: string): Promise<CanvasProject> { return loadFrom(await directory(root), id) }
+export async function duplicateCanvasProject(root: string, id: string): Promise<CanvasProject> {
+  return withCanvasProjectLock(root, id, async () => {
+    const dir = await directory(root), source = await loadFrom(dir, id), newId = randomUUID()
+    const sourceVoice = join(dir, `${id}-voice`), targetVoice = join(dir, `${newId}-voice`)
+    let createdVoice = false
+    try {
+      let voiceExists = false
+      try { const info = await lstat(sourceVoice); if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('白板视频：配音目录无效。'); voiceExists = true } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+      if (voiceExists) {
+        await mkdir(targetVoice, { mode: 0o700 })
+        createdVoice = true
+        for (const entry of await readdir(sourceVoice, { withFileTypes: true })) {
+          if (entry.isDirectory() && entry.name.startsWith('build-')) continue
+          if (!entry.isFile() || !/^(?:[a-f0-9-]+(?:-[a-f0-9]{64})?\.json|[a-f0-9-]+\.wav)$/i.test(entry.name)) throw new Error('白板视频：配音目录包含无效文件。')
+          await copyFile(join(sourceVoice, entry.name), join(targetVoice, entry.name))
+        }
+      }
+      return await saveCanvasProject(root, null, null, { ...source, name: `${source.name.slice(0, 77)} 副本` }, newId)
+    } catch (error) { if (createdVoice) await rm(targetVoice, { recursive: true, force: true }); throw error }
+  })
+}
+export async function deleteCanvasProject(root: string, id: string, trash: (path: string) => Promise<void>): Promise<void> {
+  await withCanvasProjectLock(root, id, async () => {
+    const dir = await directory(root); await loadFrom(dir, id)
+    await trash(join(dir, `${id}.json`))
+    const voice = join(dir, `${id}-voice`)
+    try { const info = await lstat(voice); if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('配音目录无效'); await trash(voice) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('工程已移到废纸篓，但配音目录未能删除，请检查工作区。') }
+  })
+}
 export async function saveCanvasProject(root: string, id: string | null, revision: string | null, input: unknown, creationId?: string): Promise<CanvasProject> {
   const data = canvasProjectDataSchema.parse(input), dir = await directory(root), projectId = id ?? creationId ?? randomUUID(), key = join(dir, projectId)
   if (id !== null && creationId !== undefined) throw new Error('白板视频：工程编号无效。')

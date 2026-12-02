@@ -6,6 +6,7 @@ export type { CanvasTiming, TimedCanvasItem } from '../../../shared/canvas-timel
 
 type RenderTiming = { item: { id: string }; start: number; end: number; previousEnd: number }
 export function timelineForCanvas<T extends TimedCanvasItem>(items: T[], schedule?: readonly RenderTiming[]): { item: T; start: number; end: number; previousEnd: number }[] {
+  items = items.filter(item => !item.hidden)
   if (!schedule || schedule.length !== items.length) return canvasTimeline(items)
   const byId = new Map(items.map(item => [item.id, item])), seen = new Set<string>()
   const resolved: { item: T; start: number; end: number; previousEnd: number }[] = []

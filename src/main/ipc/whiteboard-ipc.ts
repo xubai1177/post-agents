@@ -1,11 +1,11 @@
-import { BrowserWindow, dialog, ipcMain } from 'electron'
+import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { readFile, stat } from 'node:fs/promises'
 import { listCanvasFonts } from '../features/whiteboard/canvas-fonts'
 import { canvasVoiceSettingsSchema } from '../../shared/canvas-project'
 import { upgradeDefaultWhiteboardGenerationConfig } from '../../shared/whiteboard-generation'
 import { generateCanvasProject, cancelCanvasGeneration, isCanvasGenerationActive, getCanvasGenerationProgress } from '../features/whiteboard/canvas-generate'
 import { listGenerationRecords, loadGenerationRecord, newGenerationRecord, saveGenerationRecord } from '../features/whiteboard/canvas-generation-record'
-import { listCanvasProjects, loadCanvasProject, saveCanvasProject } from '../features/whiteboard/canvas-project'
+import { deleteCanvasProject, duplicateCanvasProject, listCanvasProjects, loadCanvasProject, saveCanvasProject } from '../features/whiteboard/canvas-project'
 import { canvasPlaybackMedia, canvasPlaybackSchedule, canvasVoiceStatuses, generateCanvasVoice, previewCanvasVoice, updateCanvasCaptionTimes } from '../features/whiteboard/canvas-voice'
 import { startCanvasMovie, writeCanvasMovieFrame, finishCanvasMovie, cancelCanvasMovie, revealCanvasMovie } from '../features/whiteboard/canvas-movie'
 import { saveCanvasVideo } from '../features/whiteboard/canvas-export'
@@ -95,6 +95,15 @@ export function registerWhiteboard(): void {
     finally { event.sender.removeListener('destroyed', onDestroyed) }
   }))
   ipcMain.handle('whiteboard:canvas-project-list', event => safe(event, () => listCanvasProjects(canvasWorkspace(event.sender))))
+  const availableProject = async (root: string, id: unknown): Promise<string> => {
+    if (typeof id !== 'string') throw new Error('白板视频：工程编号无效。')
+    await canvasQueue.load(root)
+    const [records, workspace] = await Promise.all([listGenerationRecords(root), readTopicWorkspace(root)])
+    if (canvasProjectUnavailable(id, workspace.canvasTasks ?? [], records, recordId => isCanvasGenerationActive(root, recordId))) throw new Error('白板视频：工程正在生成或等待生成，请稍后再操作。')
+    return id
+  }
+  ipcMain.handle('whiteboard:canvas-project-copy', (event, id: unknown) => safe(event, async () => { const root = canvasWorkspace(event.sender); return duplicateCanvasProject(root, await availableProject(root, id)) }))
+  ipcMain.handle('whiteboard:canvas-project-delete', (event, id: unknown) => safe(event, async () => { const root = canvasWorkspace(event.sender); await deleteCanvasProject(root, await availableProject(root, id), path => shell.trashItem(path)) }))
   ipcMain.handle('whiteboard:canvas-project-load', (event, id: unknown) => safe(event, async () => {
     if (typeof id !== 'string') throw new Error('白板视频：工程编号无效。')
     const root = canvasWorkspace(event.sender)

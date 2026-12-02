@@ -26,4 +26,6 @@ export const previousPacedStoryboardPrompt = previousInferenceStoryboardPrompt +
 
 export const previousFontlessStoryboardPrompt = previousPacedStoryboardPrompt + ' 根据讲解自然安排开场、主体与结尾的画面变化；重点信息留出观看时间，画面密集时考虑拆分场景，不需要强制填满每段停顿。箭头、方框和圆形可以没有文字，此时 text 使用空字符串；无内容的 text 元素不要输出。'
 
-export const defaultStoryboardPrompt = previousFontlessStoryboardPrompt + ' 为画布标题、画面文字和整部视频字幕从内置字体中选择适合内容的风格：marker 是霞鹜漫黑（清晰的马克笔风格），xiaolai 是小赖字体（轻松手写），smiley 是得意黑（有设计感的倾斜标题字），wenkai 是霞鹜文楷屏幕阅读版（清晰自然）。在 JSON 顶层提供 subtitleFont，在每个场景提供 titleFont，在需要文字的 elements 及 relations 中提供 font，值仅可为 marker、xiaolai、smiley、wenkai。字幕优先保证持续阅读的清晰度，字体之间协调，同一场景不为变化而变化。'
+export const previousSubtitleFontStoryboardPrompt = previousFontlessStoryboardPrompt + ' 为画布标题、画面文字和整部视频字幕从内置字体中选择适合内容的风格：marker 是霞鹜漫黑（清晰的马克笔风格），xiaolai 是小赖字体（轻松手写），smiley 是得意黑（有设计感的倾斜标题字），wenkai 是霞鹜文楷屏幕阅读版（清晰自然）。在 JSON 顶层提供 subtitleFont，在每个场景提供 titleFont，在需要文字的 elements 及 relations 中提供 font，值仅可为 marker、xiaolai、smiley、wenkai。字幕优先保证持续阅读的清晰度，字体之间协调，同一场景不为变化而变化。'
+
+export const defaultStoryboardPrompt = previousSubtitleFontStoryboardPrompt + ' 每张画布先设计能帮助理解旁白的具体主视觉，优先用人物、物件、场景及其状态表达；抽象内容先寻找恰当的具体例子或隐喻。通常每张画布至少设计一张有实际讲解作用的图片，不能帮助理解时可用图解代替，不要添加无关装饰。画面文字只保留必要标题、名称、数字和短标签，避免将旁白改成文字列表。画布开头安排与开场讲解一致的主体；长旁白根据讲解进展设计有意义的画面变化，必要时拆成多个场景，避免长时间只剩空画布或静止文字；不要提前展示结论。图片描述明确主体、动作、状态和关键关系，不要求图片模型生成文字。'

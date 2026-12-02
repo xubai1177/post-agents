@@ -3,6 +3,7 @@ import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { canvasVoiceSnapshotSchema, type CanvasProjectData, type CanvasVoiceStatus } from '../../../shared/canvas-project'
 import { buildCanvasPlaybackSchedule } from '../../../shared/canvas-timeline'
+import { splitDisplayCaptions } from '../../../shared/canvas-caption-segmentation'
 import { canvasProjectDataSchema } from '../../../shared/canvas-project'
 import { loadCanvasProject, withCanvasProjectLock } from './canvas-project'
 import { prepareAudioTimeline } from './audio-timeline'
@@ -33,7 +34,7 @@ async function record(dir: string, id: string, digest?: string): Promise<RecordF
     const audioInfo = await lstat(join(dir, data.audio)); if (!audioInfo.isFile() || audioInfo.isSymbolicLink() || audioInfo.size < 256 || audioInfo.size > 30_000_000) throw new Error('invalid')
     const audioDuration = data.duration
     let captions: RecordFile['captions']
-    if ('captions' in data && Array.isArray(data.captions) && data.captions.every(c => c && typeof c.text === 'string' && c.text.length <= 200 && typeof c.start === 'number' && Number.isFinite(c.start) && c.start >= 0 && typeof c.duration === 'number' && Number.isFinite(c.duration) && c.duration > 0 && c.start + c.duration <= audioDuration + .001)) captions = data.captions
+    if ('captions' in data && Array.isArray(data.captions) && data.captions.every(c => c && typeof c.text === 'string' && c.text.length <= 200 && typeof c.start === 'number' && Number.isFinite(c.start) && c.start >= 0 && typeof c.duration === 'number' && Number.isFinite(c.duration) && c.duration > 0 && c.start + c.duration <= audioDuration + .001)) captions = splitDisplayCaptions(data.captions)
     return { signature: data.signature, audio: data.audio, duration: data.duration, captions, captionIssue: 'captionIssue' in data && typeof data.captionIssue === 'string' ? data.captionIssue.slice(0, 500) : undefined }
   } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw new Error('白板视频：配音文件损坏，请重新生成。') }
 }
@@ -105,7 +106,7 @@ export async function generateCanvasVoice(root: string, id: string, revision: st
     const timeline = await prepareAudioTimeline([{ beats: [{ segments }] }], temp), audioInfo = await lstat(timeline.audioPath)
     if (audioInfo.size > 30_000_000) throw new Error('白板视频：配音超过大小限制，请缩短旁白。')
     const wav = await readFile(timeline.audioPath), duration = wav.readUInt32LE(40) / wav.readUInt32LE(28)
-    const captions = timeline.segments.map(({ text, start, duration }) => ({ text, start, duration }))
+    const captions = splitDisplayCaptions(timeline.segments.map(({ text, start, duration }) => ({ text, start, duration })))
     await withCanvasProjectLock(root, id, async () => {
       const current = await loadCanvasProject(root, id)
       if (generation ? !await matchesCurrent(current) : current.revision !== revision) throw new Error('白板视频：生成期间工程已修改，请重新打开后重试。')
