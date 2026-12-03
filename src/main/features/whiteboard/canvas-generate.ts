@@ -48,6 +48,14 @@ const generating = new Map<string, { cancelled: boolean }>()
 const generatingRecords = new Set<string>()
 const generationProgress = new Map<string, CanvasGenerationProgress>()
 export function isCanvasGenerationActive(root: string, id: string): boolean { return generatingRecords.has(JSON.stringify([root, id])) }
+export function activeCanvasGenerationIds(root: string): string[] {
+  const result: string[] = []
+  for (const key of generatingRecords) {
+    const pair: unknown = JSON.parse(key)
+    if (Array.isArray(pair) && pair[0] === root && typeof pair[1] === 'string') result.push(pair[1])
+  }
+  return result
+}
 export function getCanvasGenerationProgress(root: string, id: string): CanvasGenerationProgress | null { return generationProgress.get(JSON.stringify([root, id])) ?? null }
 export function cancelCanvasGeneration(root: string): void { const job = generating.get(root); if (job) job.cancelled = true }
 

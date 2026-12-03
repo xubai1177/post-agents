@@ -10,6 +10,7 @@ import { prepareAudioTimeline } from './audio-timeline'
 import { resolveVoiceConfig } from './voice-config'
 import { synthesizeLocalVoice } from './local-voice'
 import { synthesizeVolcengine } from './volcengine-voice'
+import { readVoiceRecord, writeVoiceRecord } from './canvas-voice-store'
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const running = new Set<string>()
@@ -27,9 +28,8 @@ function signature(text: string, voice: CanvasProjectData['voice'], config: Conf
 type RecordFile = { signature: string; audio: string; duration: number; captions?: { text: string; start: number; duration: number }[]; captionIssue?: string }
 async function record(dir: string, id: string, digest?: string): Promise<RecordFile | null> {
   try {
-    const path = join(dir, digest ? `${id}-${digest}.json` : `${id}.json`), info = await lstat(path)
-    if (!info.isFile() || info.isSymbolicLink() || info.size > 200_000) throw new Error('invalid')
-    const data: unknown = JSON.parse(await readFile(path, 'utf8'))
+    const data: unknown = await readVoiceRecord(dir, id, digest)
+    if (data === null) return null
     if (!data || typeof data !== 'object' || !('signature' in data) || typeof data.signature !== 'string' || !/^[a-f0-9]{64}$/.test(data.signature) || !('audio' in data) || typeof data.audio !== 'string' || !/^[a-f0-9-]{36}\.wav$/i.test(data.audio) || !('duration' in data) || typeof data.duration !== 'number' || !Number.isFinite(data.duration) || data.duration <= 0) throw new Error('invalid')
     const audioInfo = await lstat(join(dir, data.audio)); if (!audioInfo.isFile() || audioInfo.isSymbolicLink() || audioInfo.size < 256 || audioInfo.size > 30_000_000) throw new Error('invalid')
     const audioDuration = data.duration
@@ -112,11 +112,10 @@ export async function generateCanvasVoice(root: string, id: string, revision: st
       if (generation ? !await matchesCurrent(current) : current.revision !== revision) throw new Error('白板视频：生成期间工程已修改，请重新打开后重试。')
       if (signature(panel.narration, voice, await configFor(voice)) !== digest) throw new Error('白板视频：语音配置已改变，请重新生成。')
       const supersededDraft = draft ? null : await record(dir, panelId, digest).catch(() => null)
-      const previous = await record(dir, panelId, draft ? digest : undefined).catch(() => null), audio = `${randomUUID()}.wav`, audioPath = join(dir, audio), indexTemp = join(temp, 'index.json')
-      await writeFile(indexTemp, JSON.stringify({ signature: digest, audio, duration, captions }), { flag: 'wx', mode: 0o600 })
+      const previous = await record(dir, panelId, draft ? digest : undefined).catch(() => null), audio = `${randomUUID()}.wav`, audioPath = join(dir, audio)
       await rename(timeline.audioPath, audioPath)
-      try { await rename(indexTemp, join(dir, draft ? `${panelId}-${digest}.json` : `${panelId}.json`)) } catch (error) { await rm(audioPath, { force: true }); throw error }
-      if (supersededDraft) await rm(join(dir, `${panelId}-${digest}.json`), { force: true }).then(async () => { if (supersededDraft.audio !== previous?.audio) await rm(join(dir, supersededDraft.audio), { force: true }) }).catch(() => {})
+      try { await writeVoiceRecord(dir, panelId, draft ? digest : '', { signature: digest, audio, duration, captions }, supersededDraft ? digest : undefined) } catch (error) { await rm(audioPath, { force: true }); throw error }
+      if (supersededDraft && supersededDraft.audio !== previous?.audio) await rm(join(dir, supersededDraft.audio), { force: true }).catch(() => {})
       if (previous && previous.audio !== audio) await rm(join(dir, previous.audio), { force: true }).catch(() => {})
     })
   } finally { if (temp) await rm(temp, { recursive: true, force: true }); running.delete(lock) }
@@ -178,7 +177,6 @@ export async function updateCanvasCaptionTimes(root: string, id: string, revisio
       end = item.start + item.duration
       return { text: item.text, start: item.start, duration: item.duration }
     })
-    const temp = join(dir, `.caption-${randomUUID()}.json`)
-    try { await writeFile(temp, JSON.stringify({ signature: saved.signature, audio: saved.audio, duration: saved.duration, captions }), { flag: 'wx', mode: 0o600 }); await rename(temp, join(dir, draftRecord ? `${panelId}-${digest}.json` : `${panelId}.json`)) } finally { await rm(temp, { force: true }).catch(() => {}) }
+    await writeVoiceRecord(dir, panelId, draftRecord ? digest : '', { signature: saved.signature, audio: saved.audio, duration: saved.duration, captions })
   })
 }

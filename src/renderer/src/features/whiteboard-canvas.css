@@ -372,3 +372,17 @@ html[data-window-platform="darwin"] .wb-canvas-header{padding-left:78px}
 .wb-library-card-pending:hover{border-color:var(--border);background:var(--card)}
 .wb-bg-category > button { margin-top: 10px; }
 .wb-project-card-wrap{position:relative;min-width:0}.wb-project-card-wrap>.wb-library-card{width:100%;height:100%;padding-right:48px}.wb-project-menu-button{position:absolute;right:8px;top:50%;transform:translateY(-50%)}
+
+.wb-generation-overlay{position:absolute;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;padding:24px;background:color-mix(in srgb,var(--background) 94%,transparent);border-radius:inherit}
+.wb-generation-loading-content{display:grid;justify-items:center;gap:14px;width:min(100%,280px);text-align:center}
+.wb-generation-loading-content strong{font-size:14px}
+.wb-generation-loading-content p{margin:0;color:var(--muted-foreground);font-size:12px}
+.wb-generation-loading-content .wb-project-progress{width:100%;text-align:left}
+.wb-running-person{width:96px;height:96px;object-fit:contain;animation:wb-run-bob .55s ease-in-out infinite alternate}
+.wb-generation-stop{color:var(--muted-foreground)}
+.wb-generation-stop:hover{color:var(--foreground)}
+.wb-run-leg-a,.wb-run-leg-b{transform-box:fill-box;transform-origin:top right;animation:wb-run-leg .45s ease-in-out infinite alternate}
+.wb-run-leg-b{animation-direction:alternate-reverse}
+@keyframes wb-run-bob{to{transform:translateY(-3px)}}
+@keyframes wb-run-leg{to{transform:rotate(24deg)}}
+@media(prefers-reduced-motion:reduce){.wb-running-person,.wb-run-leg-a,.wb-run-leg-b{animation:none}}

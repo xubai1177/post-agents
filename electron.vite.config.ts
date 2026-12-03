@@ -4,7 +4,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
-  main: {},
+  main: { build: { rollupOptions: { external: ['better-sqlite3'] } } },
   preload: { build: { rollupOptions: { input: {
     index: fileURLToPath(new URL('./src/preload/index.ts', import.meta.url)),
     canvas: fileURLToPath(new URL('./src/preload/canvas.ts', import.meta.url))

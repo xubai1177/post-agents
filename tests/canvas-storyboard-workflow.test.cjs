@@ -7,7 +7,7 @@ const { tmpdir } = require('node:os')
 const { buildSync } = require('esbuild')
 const dir = mkdtempSync(join(tmpdir(), 'canvas-workflow-bundle-')), electron = join(dir, 'electron.cjs'), bundle = join(dir, 'bundle.cjs')
 writeFileSync(electron, 'module.exports = {}')
-buildSync({ stdin: { contents: "export * from './src/main/features/whiteboard/canvas-storyboard-workflow'; export * from './src/main/features/whiteboard/canvas-generation-record'", resolveDir: process.cwd(), loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', alias: { electron }, outfile: bundle, logLevel: 'silent' })
+buildSync({ stdin: { contents: "export * from './src/main/features/whiteboard/canvas-storyboard-workflow'; export * from './src/main/features/whiteboard/canvas-generation-record'", resolveDir: process.cwd(), loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', alias: { electron }, external: ['better-sqlite3'], outfile: bundle, logLevel: 'silent' })
 const api = require(bundle)
 after(() => rm(dir, { recursive: true, force: true }))
 const voice = { mode: 'local', configId: '', speaker: 'voice', speed: 1 }

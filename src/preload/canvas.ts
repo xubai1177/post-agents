@@ -26,6 +26,7 @@ const canvas: CanvasWindowApi = {
   generateVoice: (id, revision, panelId, snapshot) => ipcRenderer.invoke('whiteboard:canvas-voice-generate', id, revision, panelId, snapshot),
   previewVoice: (id, data, panelId) => ipcRenderer.invoke('whiteboard:canvas-voice-audio', id, data, panelId),
   listProjects: () => ipcRenderer.invoke('whiteboard:canvas-project-list'),
+  projectMigrationWarnings: () => ipcRenderer.invoke('whiteboard:canvas-project-migration-warnings'),
   copyProject: id => ipcRenderer.invoke('whiteboard:canvas-project-copy', id),
   deleteProject: id => ipcRenderer.invoke('whiteboard:canvas-project-delete', id),
   loadProject: id => ipcRenderer.invoke('whiteboard:canvas-project-load', id),

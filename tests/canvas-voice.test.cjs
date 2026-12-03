@@ -1,6 +1,6 @@
 const { test, after } = require('node:test')
 const assert = require('node:assert/strict')
-const { mkdtemp, rm, readFile, writeFile } = require('node:fs/promises')
+const { mkdtemp, rm, readFile, rename, writeFile } = require('node:fs/promises')
 const { mkdtempSync, writeFileSync } = require('node:fs')
 const { join } = require('node:path')
 const { tmpdir } = require('node:os')
@@ -9,11 +9,90 @@ const { buildSync } = require('esbuild')
 const bundleDir = mkdtempSync(join(tmpdir(), 'canvas-voice-bundle-'))
 const bundle = join(bundleDir, 'voice.cjs')
 const electronStub = join(bundleDir, 'electron.cjs'); writeFileSync(electronStub, 'module.exports = {}')
-buildSync({ stdin: { contents: `export * from './src/main/features/whiteboard/canvas-voice'; export * from './src/main/features/whiteboard/canvas-project'; export * from './src/main/features/whiteboard/local-voice'`, resolveDir: process.cwd(), loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', alias: { electron: electronStub }, outfile: bundle, logLevel: 'silent' })
+buildSync({ stdin: { contents: `export * from './src/main/features/whiteboard/canvas-voice'; export * from './src/main/features/whiteboard/canvas-project'; export * from './src/main/features/whiteboard/local-voice'; export * from './src/main/features/workspace/stream-backup'`, resolveDir: process.cwd(), loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', external: ['better-sqlite3'], alias: { electron: electronStub }, outfile: bundle, logLevel: 'silent' })
 const api = require(bundle)
+const Database = require('better-sqlite3')
+function readIndex(root, projectId, panelId) { const db = new Database(join(root, '.linggao.sqlite')); try { return db.prepare("SELECT payload FROM canvas_voice_records WHERE project_id = ? AND panel_id = ? AND digest = ''").get(projectId, panelId).payload } finally { db.close() } }
+function writeIndex(root, projectId, panelId, payload) { const db = new Database(join(root, '.linggao.sqlite')); try { db.prepare("UPDATE canvas_voice_records SET payload = ? WHERE project_id = ? AND panel_id = ? AND digest = ''").run(payload, projectId, panelId) } finally { db.close() } }
 after(() => rm(bundleDir, { recursive: true, force: true }))
 function wav() { const data = Buffer.alloc(4800), h = Buffer.alloc(44); h.write('RIFF'); h.writeUInt32LE(data.length + 36, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(24000, 24); h.writeUInt32LE(48000, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(data.length, 40); return Buffer.concat([h, data]) }
 const input = () => ({ version: 1, name: '测试', voice: { mode: 'local', configId: '', speaker: 'zh_female_vv_uranus_bigtts', speed: 1 }, panels: ['第一段旁白。', '第二段旁白。', ''].map((narration, i) => ({ id: randomUUID(), name: `画布 ${i + 1}`, narration, holdSeconds: 2, items: [], background: { color: '#ffffff', image: null, name: '', mode: 'cover', scale: 1, x: .5, y: .5 }, ratio: 'landscape' })), assets: [], activePanel: 0, pen: 'pencil' })
+test('旧配音索引与字幕时间迁移至 SQLite，验证后删除旧索引', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-voice-migrate-'))
+  try {
+    const project = await api.saveCanvasProject(root, null, null, input()), panel = project.panels[0]
+    await api.generateCanvasVoice(root, project.id, project.revision, panel.id, async () => wav())
+    const content = readIndex(root, project.id, panel.id), path = join(root, '白板画布工程', `${project.id}-voice`, `${panel.id}.json`)
+    await writeFile(path, content)
+    const db = new Database(join(root, '.linggao.sqlite'))
+    try { db.prepare('DELETE FROM canvas_voice_records WHERE project_id = ?').run(project.id); db.prepare('DELETE FROM migration_state WHERE name = ?').run(`canvas-voice-v1:${project.id}`) } finally { db.close() }
+    assert.equal((await api.canvasVoiceStatuses(root, project.id, project))[0].state, 'ready')
+    await assert.rejects(readFile(path), { code: 'ENOENT' })
+    assert.deepEqual(JSON.parse(readIndex(root, project.id, panel.id)), JSON.parse(content))
+    const copy = await api.duplicateCanvasProject(root, project.id)
+    assert.equal((await api.canvasVoiceStatuses(root, copy.id, copy))[0].state, 'ready')
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+test('备份与恢复保留数据库字幕和配音音频', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-voice-backup-')), restored = await mkdtemp(join(tmpdir(), 'canvas-voice-restore-'))
+  const backup = join(bundleDir, `${randomUUID()}.backup`)
+  try {
+    const project = await api.saveCanvasProject(root, null, null, input()), panel = project.panels[0]
+    await api.generateCanvasVoice(root, project.id, project.revision, panel.id, async () => wav())
+    const original = await api.previewCanvasVoice(root, project.id, project, panel.id)
+    await api.exportStreamBackup(root, backup, { apiUrl: '', model: '', apiKey: '', imageService: 'shared', imageApiUrl: '', imageModel: '', imageApiKey: '' }, '')
+    await api.restoreStreamBackup(backup, '', restored)
+    const loaded = await api.loadCanvasProject(restored, project.id)
+    assert.equal(await api.previewCanvasVoice(restored, project.id, loaded, panel.id), original)
+    assert.equal((await api.canvasVoiceStatuses(restored, project.id, loaded))[0].state, 'ready')
+  } finally { await rm(root, { recursive: true, force: true }); await rm(restored, { recursive: true, force: true }) }
+})
+test('从废纸篓放回工程和配音后可恢复字幕及音频', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-trash-restore-')), trash = await mkdtemp(join(tmpdir(), 'canvas-trash-items-'))
+  try {
+    const project = await api.saveCanvasProject(root, null, null, input()), panel = project.panels[0]
+    await api.generateCanvasVoice(root, project.id, project.revision, panel.id, async () => wav())
+    const original = await api.previewCanvasVoice(root, project.id, project, panel.id), moved = []
+    await api.deleteCanvasProject(root, project.id, async path => { const destination = join(trash, String(moved.length)); await rename(path, destination); moved.push({ path, destination }) })
+    for (const item of moved) await rename(item.destination, item.path)
+    assert.ok((await api.listCanvasProjects(root)).some(item => item.id === project.id))
+    const restored = await api.loadCanvasProject(root, project.id)
+    assert.equal(await api.previewCanvasVoice(root, project.id, restored, panel.id), original)
+  } finally { await rm(root, { recursive: true, force: true }); await rm(trash, { recursive: true, force: true }) }
+})
+test('损坏的旧配音索引不删除，修复后可迁移', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-voice-invalid-'))
+  try {
+    const project = await api.saveCanvasProject(root, null, null, input()), panel = project.panels[0]
+    await api.generateCanvasVoice(root, project.id, project.revision, panel.id, async () => wav())
+    const content = readIndex(root, project.id, panel.id), path = join(root, '白板画布工程', `${project.id}-voice`, `${panel.id}.json`)
+    await writeFile(path, '{invalid')
+    const db = new Database(join(root, '.linggao.sqlite'))
+    try { db.prepare('DELETE FROM canvas_voice_records WHERE project_id = ?').run(project.id); db.prepare('DELETE FROM migration_state WHERE name = ?').run(`canvas-voice-v1:${project.id}`) } finally { db.close() }
+    assert.equal((await api.canvasVoiceStatuses(root, project.id, project))[0].state, 'missing')
+    assert.equal(await readFile(path, 'utf8'), '{invalid')
+    await writeFile(path, content)
+    assert.equal((await api.canvasVoiceStatuses(root, project.id, project))[0].state, 'ready')
+    await assert.rejects(readFile(path), { code: 'ENOENT' })
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+test('单个损坏的旧索引不会阻止其他画布配音迁移与新生成', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-voice-partial-'))
+  try {
+    const project = await api.saveCanvasProject(root, null, null, input()), [first, second] = project.panels
+    await api.generateCanvasVoice(root, project.id, project.revision, first.id, async () => wav())
+    const content = readIndex(root, project.id, first.id), dir = join(root, '白板画布工程', `${project.id}-voice`)
+    const good = join(dir, `${first.id}.json`), bad = join(dir, `${second.id}.json`)
+    await writeFile(good, content); await writeFile(bad, '{invalid')
+    const db = new Database(join(root, '.linggao.sqlite'))
+    try { db.prepare('DELETE FROM canvas_voice_records WHERE project_id = ?').run(project.id); db.prepare('DELETE FROM migration_state WHERE name = ?').run(`canvas-voice-v1:${project.id}`) } finally { db.close() }
+    const statuses = await api.canvasVoiceStatuses(root, project.id, project)
+    assert.deepEqual(statuses.map(item => item.state), ['ready', 'missing', 'empty'])
+    await api.generateCanvasVoice(root, project.id, project.revision, second.id, async () => wav())
+    assert.equal((await api.canvasVoiceStatuses(root, project.id, project))[1].state, 'ready')
+    assert.equal(await readFile(bad, 'utf8'), '{invalid')
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
 test('独立生成、变更后过期与失败保留成功配音', async () => {
   const root = await mkdtemp(join(tmpdir(), 'canvas-voice-test-'))
   try {
@@ -29,12 +108,12 @@ test('独立生成、变更后过期与失败保留成功配音', async () => {
     assert.equal(schedule.ok, true); assert.ok(Math.abs(schedule.panels[0].voiceEnd - 0.1) < 1e-9); assert.ok(Math.abs(schedule.duration - 2.2) < 1e-9)
     const media = await api.canvasPlaybackMedia(root, project.id, project, true)
     assert.deepEqual(media.media.map(item => item.captions.map(caption => [caption.text, caption.start, caption.duration])), [[['第一段旁白。', 0, 0.1]], [['第二段旁白。', 0, 0.1]]])
-    const indexPath = join(root, '白板画布工程', `${project.id}-voice`, `${first.id}.json`), originalIndex = await readFile(indexPath, 'utf8'), legacyIndex = JSON.parse(originalIndex)
-    delete legacyIndex.captions; await writeFile(indexPath, JSON.stringify(legacyIndex))
+    const originalIndex = readIndex(root, project.id, first.id), legacyIndex = JSON.parse(originalIndex)
+    delete legacyIndex.captions; writeIndex(root, project.id, first.id, JSON.stringify(legacyIndex))
     assert.equal((await api.canvasVoiceStatuses(root, project.id, project))[0].captionIssue, '缺少字幕时间')
     await assert.rejects(api.canvasPlaybackMedia(root, project.id, project, true), /缺少字幕时间/)
     assert.equal((await api.canvasPlaybackMedia(root, project.id, project, false)).media[0].captions.length, 0)
-    await writeFile(indexPath, originalIndex)
+    writeIndex(root, project.id, first.id, originalIndex)
     const before = await api.previewCanvasVoice(root, project.id, project, first.id)
     await assert.rejects(api.generateCanvasVoice(root, project.id, project.revision, first.id, async () => { throw new Error('模拟失败') }))
     assert.equal(await api.previewCanvasVoice(root, project.id, project, first.id), before)
@@ -175,10 +254,9 @@ test('旧长字幕读取时分段，人工调整后保留时间且不改配音',
     const project = await api.saveCanvasProject(root, null, null, data)
     const panel = project.panels[0]
     await api.generateCanvasVoice(root, project.id, project.revision, panel.id, async () => wav())
-    const indexPath = join(root, '白板画布工程', `${project.id}-voice`, `${panel.id}.json`)
-    const record = JSON.parse(await readFile(indexPath, 'utf8'))
+    const record = JSON.parse(readIndex(root, project.id, panel.id))
     record.captions = [{ text: panel.narration, start: 0, duration: record.duration }]
-    await writeFile(indexPath, JSON.stringify(record))
+    writeIndex(root, project.id, panel.id, JSON.stringify(record))
     const one = { ...project, panels: [panel], activePanel: 0 }
     const before = await api.canvasPlaybackMedia(root, project.id, one, true)
     const captions = before.media[0].captions

@@ -3,9 +3,9 @@ import { readFile, stat } from 'node:fs/promises'
 import { listCanvasFonts } from '../features/whiteboard/canvas-fonts'
 import { canvasVoiceSettingsSchema } from '../../shared/canvas-project'
 import { upgradeDefaultWhiteboardGenerationConfig } from '../../shared/whiteboard-generation'
-import { generateCanvasProject, cancelCanvasGeneration, isCanvasGenerationActive, getCanvasGenerationProgress } from '../features/whiteboard/canvas-generate'
+import { generateCanvasProject, cancelCanvasGeneration, isCanvasGenerationActive, getCanvasGenerationProgress, activeCanvasGenerationIds } from '../features/whiteboard/canvas-generate'
 import { listGenerationRecords, loadGenerationRecord, newGenerationRecord, saveGenerationRecord } from '../features/whiteboard/canvas-generation-record'
-import { deleteCanvasProject, duplicateCanvasProject, listCanvasProjects, loadCanvasProject, saveCanvasProject } from '../features/whiteboard/canvas-project'
+import { canvasProjectMigrationWarnings, deleteCanvasProject, duplicateCanvasProject, listCanvasProjects, loadCanvasProject, saveCanvasProject } from '../features/whiteboard/canvas-project'
 import { canvasPlaybackMedia, canvasPlaybackSchedule, canvasVoiceStatuses, generateCanvasVoice, previewCanvasVoice, updateCanvasCaptionTimes } from '../features/whiteboard/canvas-voice'
 import { startCanvasMovie, writeCanvasMovieFrame, finishCanvasMovie, cancelCanvasMovie, revealCanvasMovie } from '../features/whiteboard/canvas-movie'
 import { saveCanvasVideo } from '../features/whiteboard/canvas-export'
@@ -68,12 +68,15 @@ export function registerWhiteboard(): void {
   ipcMain.handle('whiteboard:canvas-queued-projects', event => safe(event, async () => {
     const root = canvasWorkspace(event.sender)
     await canvasQueue.load(root)
-    const [workspace, records] = await Promise.all([readTopicWorkspace(root), listGenerationRecords(root)])
+    const workspace = await readTopicWorkspace(root)
+    const recordIds = [...new Set((workspace.canvasTasks ?? []).filter(task => task.status === 'queued' || task.status === 'running').flatMap(task => task.recordId ? [task.recordId] : []))]
+    const records = (await Promise.all(recordIds.map(id => loadGenerationRecord(root, id).catch(() => null)))).filter((record): record is NonNullable<typeof record> => record !== null)
     return queuedCanvasProjects(workspace.canvasTasks ?? [], records, id => getCanvasGenerationProgress(root, id))
   }))
   ipcMain.handle('whiteboard:canvas-active-generations', event => safe(event, async () => {
     const root = canvasWorkspace(event.sender)
-    return (await listGenerationRecords(root)).filter(record => isCanvasGenerationActive(root, record.id)).map(record => ({ id: record.id, active: true as const, projectId: record.projectId, targetProjectId: record.targetProjectId, progress: getCanvasGenerationProgress(root, record.id) }))
+    const records = (await Promise.all(activeCanvasGenerationIds(root).map(id => loadGenerationRecord(root, id).catch(() => null)))).filter((record): record is NonNullable<typeof record> => record !== null)
+    return records.filter(record => isCanvasGenerationActive(root, record.id)).map(record => ({ id: record.id, active: true as const, projectId: record.projectId, targetProjectId: record.targetProjectId, progress: getCanvasGenerationProgress(root, record.id) }))
   }))
   ipcMain.handle('whiteboard:canvas-generation-resume', (event, id: unknown) => safe(event, async () => {
     const workspace = canvasWorkspace(event.sender); if (typeof id !== 'string') throw new Error('白板视频：生成记录编号无效。')
@@ -95,10 +98,18 @@ export function registerWhiteboard(): void {
     finally { event.sender.removeListener('destroyed', onDestroyed) }
   }))
   ipcMain.handle('whiteboard:canvas-project-list', event => safe(event, () => listCanvasProjects(canvasWorkspace(event.sender))))
+  ipcMain.handle('whiteboard:canvas-project-migration-warnings', event => safe(event, async () => canvasProjectMigrationWarnings(canvasWorkspace(event.sender))))
+  const activeProjectRecords = async (root: string) => {
+    const workspace = await readTopicWorkspace(root)
+    const ids = new Set(activeCanvasGenerationIds(root))
+    for (const task of workspace.canvasTasks ?? []) if ((task.status === 'queued' || task.status === 'running') && task.recordId) ids.add(task.recordId)
+    const records = (await Promise.all([...ids].map(id => loadGenerationRecord(root, id).catch(() => null)))).filter((record): record is NonNullable<typeof record> => record !== null)
+    return { records, workspace }
+  }
   const availableProject = async (root: string, id: unknown): Promise<string> => {
     if (typeof id !== 'string') throw new Error('白板视频：工程编号无效。')
     await canvasQueue.load(root)
-    const [records, workspace] = await Promise.all([listGenerationRecords(root), readTopicWorkspace(root)])
+    const { records, workspace } = await activeProjectRecords(root)
     if (canvasProjectUnavailable(id, workspace.canvasTasks ?? [], records, recordId => isCanvasGenerationActive(root, recordId))) throw new Error('白板视频：工程正在生成或等待生成，请稍后再操作。')
     return id
   }
@@ -108,7 +119,7 @@ export function registerWhiteboard(): void {
     if (typeof id !== 'string') throw new Error('白板视频：工程编号无效。')
     const root = canvasWorkspace(event.sender)
     await canvasQueue.load(root)
-    const [records, workspace] = await Promise.all([listGenerationRecords(root), readTopicWorkspace(root)])
+    const { records, workspace } = await activeProjectRecords(root)
     if (canvasProjectUnavailable(id, workspace.canvasTasks ?? [], records, recordId => isCanvasGenerationActive(root, recordId))) throw new Error('白板视频：工程正在生成或等待生成，请完成后打开。')
     return loadCanvasProject(root, id)
   }))

@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdtemp, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises'
+import { lstat, mkdtemp, readFile, rename, rm, rmdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isImageStyle, isPlatformStyleSelections } from '../../../shared/image-styles'
 import type { ImageStyle } from '../../../shared/image-styles'
 import { isWorkspaceNodeId, workspaceChildren, type DeleteArticleResult, type DeleteNodesPlan, type DeleteNodesResult, type WorkspaceChange, type WorkspaceFolder, type WorkspaceIndex, type WorkspaceNodeId } from '../../../shared/workspace'
 import { listDrafts, safeTitle } from '../drafts/draft-store'
+import { openWorkspaceDatabase } from '../../infrastructure/workspace-database'
+import { fieldsPreserved, removeVerifiedLegacyFile } from '../../infrastructure/legacy-cleanup'
 
 const fileName = '.post-agents-workspace.json'
 let queue: Promise<unknown> = Promise.resolve()
@@ -68,12 +70,65 @@ function validate(value: unknown): WorkspaceIndex {
   }
   return { version: 1, folders, assignments, titles, imageStyles, ...(Object.keys(platformImageStylesByArticle).length && { platformImageStylesByArticle }), ...(order && { order }), ...(defaultFolderId && { defaultFolderId }), ...(generationFolderId && { generationFolderId }), ...(Object.keys(topicFolders).length && { topicFolders }) }
 }
-export async function readWorkspaceIndex(root: string): Promise<WorkspaceIndex> {
+async function readLegacyWorkspaceIndex(root: string): Promise<WorkspaceIndex> {
   if (!root) throw new Error('请先在设置中选择草稿目录。')
   try { return validate(JSON.parse(await readFile(join(root, fileName), 'utf8')) as unknown) } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { version: 1, folders: [], assignments: Object.create(null) as Record<string, string>, titles: Object.create(null) as Record<string, string>, imageStyles: Object.create(null) as Record<string, ImageStyle> }
     throw error
   }
+}
+const initializations = new Map<string, Promise<void>>()
+const cleanedLegacyIndexes = new Set<string>()
+async function initializeWorkspaceIndex(root: string): Promise<void> {
+  if (!root) throw new Error('请先在设置中选择草稿目录。')
+  const existing = initializations.get(root)
+  if (existing) return existing
+  const pending = (async () => {
+    let db = openWorkspaceDatabase(root)
+    let migrated: boolean
+    try { migrated = !!db.prepare('SELECT 1 FROM migration_state WHERE name = ?').get('workspace-index-v1') } finally { db.close() }
+    if (migrated) { await cleanupLegacyIndex(root); return }
+    const index = await readLegacyWorkspaceIndex(root)
+    db = openWorkspaceDatabase(root)
+    try {
+      db.transaction(() => {
+        if (db.prepare('SELECT 1 FROM migration_state WHERE name = ?').get('workspace-index-v1')) return
+        db.prepare('INSERT INTO workspace_index(id, payload) VALUES (1, ?)').run(JSON.stringify(index))
+        db.prepare('INSERT INTO migration_state(name, completed_at) VALUES (?, ?)').run('workspace-index-v1', new Date().toISOString())
+      })()
+    } finally { db.close() }
+    await cleanupLegacyIndex(root)
+  })()
+  initializations.set(root, pending)
+  try { await pending } finally { if (initializations.get(root) === pending) initializations.delete(root) }
+}
+async function cleanupLegacyIndex(root: string): Promise<void> {
+  if (cleanedLegacyIndexes.has(root)) return
+  const path = join(root, fileName)
+  let content: string
+  try { content = await readFile(path, 'utf8') } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') { cleanedLegacyIndexes.add(root); return }; throw error }
+  let old: WorkspaceIndex
+  try {
+    const value: unknown = JSON.parse(content)
+    if (!value || typeof value !== 'object' || Object.keys(value).some(key => !['version', 'folders', 'assignments', 'titles', 'imageStyles', 'platformImageStylesByArticle', 'order', 'defaultFolderId', 'generationFolderId', 'topicFolders'].includes(key))) { cleanedLegacyIndexes.add(root); return }
+    old = validate(value)
+    if (!fieldsPreserved(value, old)) { cleanedLegacyIndexes.add(root); return }
+  } catch { cleanedLegacyIndexes.add(root); return }
+  const db = openWorkspaceDatabase(root)
+  try {
+    const row = db.prepare('SELECT payload FROM workspace_index WHERE id = 1').get() as { payload: string } | undefined
+    if (row && JSON.stringify(old) === JSON.stringify(validate(JSON.parse(row.payload) as unknown))) await removeVerifiedLegacyFile(path, content)
+  } finally { db.close() }
+  cleanedLegacyIndexes.add(root)
+}
+export async function readWorkspaceIndex(root: string): Promise<WorkspaceIndex> {
+  await initializeWorkspaceIndex(root)
+  const db = openWorkspaceDatabase(root)
+  try {
+    const row = db.prepare('SELECT payload FROM workspace_index WHERE id = 1').get() as { payload: string } | undefined
+    if (!row) throw new Error('工作空间目录数据缺失。')
+    return validate(JSON.parse(row.payload) as unknown)
+  } finally { db.close() }
 }
 export function changeWorkspaceIndex(root: string, change: WorkspaceChange): Promise<WorkspaceIndex> {
   const pending = queue.then(() => changeExclusive(root, change)); queue = pending.catch(() => undefined); return pending
@@ -206,9 +261,13 @@ async function changeExclusive(root: string, change: WorkspaceChange): Promise<W
   await writeWorkspaceIndex(root, index)
   return index
 }
-async function writeWorkspaceIndex(root: string, index: WorkspaceIndex): Promise<void> {
-  const target = join(root, fileName), temporary = join(root, `.workspace-${randomUUID()}.tmp`)
-  try { await writeFile(temporary, JSON.stringify(index, null, 2), { flag: 'wx', mode: 0o600 }); await rename(temporary, target) } finally { await rm(temporary, { force: true }) }
+export async function writeWorkspaceIndex(root: string, index: WorkspaceIndex): Promise<void> {
+  const data = validate(index)
+  await initializeWorkspaceIndex(root)
+  const db = openWorkspaceDatabase(root)
+  try {
+    if (db.prepare('UPDATE workspace_index SET payload = ? WHERE id = 1').run(JSON.stringify(data)).changes !== 1) throw new Error('工作空间目录数据缺失。')
+  } finally { db.close() }
 }
 type DeleteDependencies = { writeIndex: (root: string, index: WorkspaceIndex) => Promise<void>; removeTree: (path: string) => Promise<void> }
 const deleteDefaults: DeleteDependencies = { writeIndex: writeWorkspaceIndex, removeTree: async (path) => rm(path, { recursive: true }) }

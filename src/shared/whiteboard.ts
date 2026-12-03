@@ -54,6 +54,7 @@ export interface CanvasWindowApi {
   generateVoice: (id: string, revision: string, panelId: string, snapshot?: import('./canvas-project').CanvasVoiceSnapshot) => Promise<Result<void>>
   previewVoice: (id: string, data: import('./canvas-project').CanvasVoiceSnapshot, panelId: string) => Promise<Result<string>>
   listProjects: () => Promise<Result<import('./canvas-project').CanvasProjectSummary[]>>
+  projectMigrationWarnings: () => Promise<Result<string[]>>
   copyProject: (id: string) => Promise<Result<import('./canvas-project').CanvasProject>>
   deleteProject: (id: string) => Promise<Result<void>>
   loadProject: (id: string) => Promise<Result<import('./canvas-project').CanvasProject>>

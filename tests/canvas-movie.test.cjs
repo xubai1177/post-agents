@@ -10,7 +10,7 @@ const { buildSync } = require('esbuild')
 const bundleDir = mkdtempSync(join(tmpdir(), 'canvas-movie-test-'))
 const stub = join(bundleDir, 'electron.cjs'), output = join(bundleDir, 'bundle.cjs')
 writeFileSync(stub, `exports.app={isPackaged:false,getAppPath:()=>process.cwd()};exports.BrowserWindow={fromWebContents:()=>({})};exports.dialog={showSaveDialog:async()=>({canceled:false,filePath:process.env.CANVAS_TEST_OUTPUT})};exports.shell={showItemInFolder:()=>{}}`)
-buildSync({ stdin: { contents: `export * from './src/main/features/whiteboard/canvas-project'; export * from './src/main/features/whiteboard/canvas-voice'; export * from './src/main/features/whiteboard/canvas-movie'`, resolveDir: process.cwd(), loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', alias: { electron: stub }, outfile: output, logLevel: 'silent' })
+buildSync({ stdin: { contents: `export * from './src/main/features/whiteboard/canvas-project'; export * from './src/main/features/whiteboard/canvas-voice'; export * from './src/main/features/whiteboard/canvas-movie'`, resolveDir: process.cwd(), loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', external: ['better-sqlite3'], alias: { electron: stub }, outfile: output, logLevel: 'silent' })
 const api = require(output)
 after(() => rm(bundleDir, { recursive: true, force: true }))
 function wav() { const data = Buffer.alloc(4800), h = Buffer.alloc(44); h.write('RIFF'); h.writeUInt32LE(data.length + 36,4); h.write('WAVEfmt ',8); h.writeUInt32LE(16,16); h.writeUInt16LE(1,20); h.writeUInt16LE(1,22); h.writeUInt32LE(24000,24); h.writeUInt32LE(48000,28); h.writeUInt16LE(2,32); h.writeUInt16LE(16,34); h.write('data',36); h.writeUInt32LE(data.length,40); return Buffer.concat([h,data]) }

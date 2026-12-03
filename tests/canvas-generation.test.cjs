@@ -1,6 +1,6 @@
 const { test, after } = require('node:test')
 const assert = require('node:assert/strict')
-const { mkdtemp, rm } = require('node:fs/promises')
+const { mkdtemp, mkdir, readFile, writeFile, rm } = require('node:fs/promises')
 const { mkdtempSync, writeFileSync } = require('node:fs')
 const { join } = require('node:path')
 const { tmpdir } = require('node:os')
@@ -8,13 +8,36 @@ const { buildSync } = require('esbuild')
 const dir = mkdtempSync(join(tmpdir(), 'canvas-generate-bundle-'))
 const electron = join(dir, 'electron.cjs'), bundle = join(dir, 'bundle.cjs')
 writeFileSync(electron, 'module.exports = {}')
-buildSync({ stdin: { contents: "export * from './src/main/features/whiteboard/canvas-generate'; export * from './src/main/features/whiteboard/canvas-project'; export * from './src/main/features/whiteboard/canvas-generation-record'", resolveDir: process.cwd(), loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', alias: { electron }, outfile: bundle, logLevel: 'silent' })
+buildSync({ stdin: { contents: "export * from './src/main/features/whiteboard/canvas-generate'; export * from './src/main/features/whiteboard/canvas-project'; export * from './src/main/features/whiteboard/canvas-generation-record'", resolveDir: process.cwd(), loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', alias: { electron }, external: ['better-sqlite3'], outfile: bundle, logLevel: 'silent' })
 const api = require(bundle)
 after(() => rm(dir, { recursive: true, force: true }))
 const plan = { title: '生成测试', scenes: Array.from({ length: 3 }, (_, i) => ({ focus: `场景${i}`, layout: 'list', beats: [{ narration: '这是一句旁白。', sticker: i < 2 ? `图片${i}` : '', elements: [{ type: 'text', text: '这是一段较长下划线文本', emphasis: 'underline' }] }, { narration: '这是第二句。', sticker: '', elements: [{ type: 'text', text: '结束' }] }] })) }
-const asset = { name: '图片', original: 'data:image/png;base64,AA==', image: 'data:image/png;base64,AA==', width: 100, height: 100, backgroundRemoved: false }
+const asset = { name: '图片', original: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aKsAAAAASUVORK5CYII=', image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aKsAAAAASUVORK5CYII=', width: 100, height: 100, backgroundRemoved: false }
 const model = async () => ({ plan, model: 'text-model', inputTokens: 12, outputTokens: 3, totalTokens: 15 })
 const picture = async () => ({ asset, model: 'image-model', usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3, images: 1 } })
+test('白板生成记录迁移后可独立更新并清理旧文件', async () => {
+ const root = await mkdtemp(join(tmpdir(), 'canvas-record-migration-'))
+ try {
+  const voice = { mode: 'local', configId: '', speaker: 'zh_female_vv_uranus_bigtts', speed: 1 }
+  const record = api.newGenerationRecord('原始主题', voice), legacyDir = join(root, '白板生成记录'), path = join(legacyDir, `${record.id}.json`)
+  await mkdir(legacyDir); const content = JSON.stringify(record); await writeFile(path, content)
+  assert.equal((await api.loadGenerationRecord(root, record.id)).topic, '原始主题')
+  record.topic = '更新主题'; await api.saveGenerationRecord(root, record)
+  assert.equal((await api.loadGenerationRecord(root, record.id)).topic, '更新主题')
+  await assert.rejects(readFile(path), { code: 'ENOENT' })
+  assert.equal((await api.listGenerationRecords(root)).length, 1)
+ } finally { await rm(root, { recursive: true, force: true }) }
+})
+test('损坏的白板生成记录不会被忽略，修复后可以重试迁移', async () => {
+ const root = await mkdtemp(join(tmpdir(), 'canvas-record-invalid-'))
+ try {
+  const record = api.newGenerationRecord('主题', { mode: 'local', configId: '', speaker: 'zh_female_vv_uranus_bigtts', speed: 1 }), legacyDir = join(root, '白板生成记录'), path = join(legacyDir, `${record.id}.json`)
+  await mkdir(legacyDir); await writeFile(path, '{invalid')
+  await assert.rejects(api.listGenerationRecords(root), /未执行迁移/)
+  await writeFile(path, JSON.stringify(record))
+  assert.equal((await api.listGenerationRecords(root))[0].id, record.id)
+ } finally { await rm(root, { recursive: true, force: true }) }
+})
 test('后台生成记录只在实际运行时显示为生成中', async () => {
  const root = await mkdtemp(join(tmpdir(), 'canvas-active-work-'))
  try {

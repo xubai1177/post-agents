@@ -737,6 +737,16 @@ test('旧工作空间元数据可读取并新增图片风格', () => withRoot(as
   assert.equal((await readWorkspaceIndex(root)).titles[id], '旧标题')
   await changeWorkspaceIndex(root, { type: 'setImageStyle', draftId: id, style: 'minimal' })
   const index = await readWorkspaceIndex(root); assert.equal(index.titles[id], '旧标题'); assert.equal(index.imageStyles[id], 'minimal')
+  await assert.rejects(readFile(join(root, '.post-agents-workspace.json'), 'utf8'), { code: 'ENOENT' })
+}))
+
+test('无效的旧工作空间索引不会被迁移为空数据，修复后可重试', () => withRoot(async root => {
+  const { readWorkspaceIndex } = await import('../src/main/features/workspace/workspace-index')
+  const path = join(root, '.post-agents-workspace.json')
+  await writeFile(path, '{invalid')
+  await assert.rejects(readWorkspaceIndex(root))
+  await writeFile(path, JSON.stringify({ version: 1, folders: [], assignments: {}, titles: {} }))
+  assert.deepEqual((await readWorkspaceIndex(root)).folders, [])
 }))
 
 test('各平台规则支持默认值、单独覆盖、恢复默认及长度校验', async () => {
@@ -894,14 +904,14 @@ test('删除文章会移除所有平台及图片来源，清理元数据并保�
 }))
 
 test('删除文章时目录记录写入失败会恢复原文件，清理失败会报告剩余路径', () => withRoot(async (root) => {
-  const { deleteWorkspaceArticle, changeWorkspaceIndex, readWorkspaceIndex } = await import('../src/main/features/workspace/workspace-index')
+  const { deleteWorkspaceArticle, changeWorkspaceIndex, readWorkspaceIndex, writeWorkspaceIndex } = await import('../src/main/features/workspace/workspace-index')
   const { readdir } = await import('node:fs/promises')
   const id = await createTopic(root, '待恢复'); await createPlatform(root, id, '小红书', '不能丢失')
   await changeWorkspaceIndex(root, { type: 'renameArticle', draftId: id, title: '名称', expectedTitle: id })
   await assert.rejects(deleteWorkspaceArticle(root, id, { writeIndex: async () => { throw new Error('write failed') }, removeTree: async () => { throw new Error('不应清理') } }), /资源已保留/)
   assert.equal((await readDraft(root, id, '小红书')).content, '不能丢失'); assert.equal((await readWorkspaceIndex(root)).titles[id], '名称')
   assert.equal((await readdir(root)).some((name) => name.startsWith('.post-agents-delete-')), false)
-  const failCleanup = await deleteWorkspaceArticle(root, id, { writeIndex: async (dir, index) => { await writeFile(join(dir, '.post-agents-workspace.json'), JSON.stringify(index)) }, removeTree: async () => { throw new Error('permission denied') } })
+  const failCleanup = await deleteWorkspaceArticle(root, id, { writeIndex: writeWorkspaceIndex, removeTree: async () => { throw new Error('permission denied') } })
   assert.match(failCleanup.warning ?? '', /部分本地资源未删除/)
   const staging = (await readdir(root)).find((name) => name.startsWith('.post-agents-delete-')); assert.ok(staging)
   assert.equal(await readFile(join(root, staging, 'article', '小红书', '发布文案.md'), 'utf8'), '不能丢失')

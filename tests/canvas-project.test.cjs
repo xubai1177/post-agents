@@ -8,8 +8,11 @@ const { buildSync } = require('esbuild')
 const { mkdtempSync } = require('node:fs')
 const bundleDir = mkdtempSync(join(tmpdir(), 'canvas-project-bundle-'))
 const bundle = join(bundleDir, 'canvas-project.cjs')
-buildSync({ entryPoints: ['src/main/features/whiteboard/canvas-project.ts'], bundle: true, platform: 'node', format: 'cjs', outfile: bundle, logLevel: 'silent' })
+buildSync({ entryPoints: ['src/main/features/whiteboard/canvas-project.ts'], bundle: true, platform: 'node', format: 'cjs', external: ['better-sqlite3'], outfile: bundle, logLevel: 'silent' })
 const store = require(bundle)
+const Database = require('better-sqlite3')
+function readStored(root, id) { const db = new Database(join(root, '.linggao.sqlite')); try { return JSON.parse(db.prepare('SELECT payload FROM canvas_projects WHERE id = ?').get(id).payload) } finally { db.close() } }
+function writeStored(root, id, data) { const db = new Database(join(root, '.linggao.sqlite')); try { db.prepare('UPDATE canvas_projects SET payload = ? WHERE id = ?').run(JSON.stringify(data), id) } finally { db.close() } }
 const { after } = require('node:test')
 after(() => rm(bundleDir, { recursive: true, force: true }))
 const data = () => ({ version: 1, name: '测试工程', panels: [{ id: randomUUID(), name: '画布 1', items: [{ id: randomUUID(), kind: 'text', x: .2, y: .2, w: .4, h: .2, color: '#30343b', lineWidth: 3, size: 44, text: '你好', duration: 2, wait: 0, drawOrder: 1 }], background: { color: '#ffffff', image: null, name: '', mode: 'cover', scale: 1, x: .5, y: .5 }, ratio: 'landscape' }, { id: randomUUID(), name: '画布 2', items: [], background: { color: '#ffffff', image: null, name: '', mode: 'cover', scale: 1, x: .5, y: .5 }, ratio: 'vertical' }], assets: [], activePanel: 1, pen: 'pencil' })
@@ -25,33 +28,19 @@ test('工程保存、重新读取、多画布和版本冲突保护', async () =>
     const second = await store.saveCanvasProject(root, first.id, first.revision, { ...input, name: '更新工程' })
     await assert.rejects(store.saveCanvasProject(root, first.id, first.revision, input), /外部修改/)
     assert.equal((await store.loadCanvasProject(root, first.id)).revision, second.revision)
-    const path = join(root, '白板画布工程', `${first.id}.json`), original = await readFile(path, 'utf8')
-    await writeFile(path, original.replace('更新工程', '外部修改'))
-    await assert.rejects(store.saveCanvasProject(root, first.id, second.revision, input), /外部修改/)
-    await writeFile(path, original)
     await assert.rejects(store.saveCanvasProject(root, first.id, second.revision, { ...input, activePanel: 9 }))
-    assert.equal(await readFile(path, 'utf8'), original)
-    await writeFile(path, '{broken')
-    await assert.rejects(store.loadCanvasProject(root, first.id))
+    assert.equal((await store.loadCanvasProject(root, first.id)).name, '更新工程')
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
-test('工程列表缓存识别外部修改、损坏和删除', async () => {
+test('工程列表直接读取数据库摘要并跟随保存和删除更新', async () => {
   const root = await mkdtemp(join(tmpdir(), 'canvas-project-list-'))
   try {
-    const project = await store.saveCanvasProject(root, null, null, data())
-    const file = join(root, '白板画布工程', `${project.id}.json`)
+    const first = await store.saveCanvasProject(root, null, null, data())
     assert.equal((await store.listCanvasProjects(root))[0].name, '测试工程')
-    assert.equal((await store.listCanvasProjects(root))[0].name, '测试工程')
-    const original = await readFile(file, 'utf8')
-    const changed = JSON.parse(original); changed.name = '外部修改后的工程'
-    await writeFile(file, JSON.stringify(changed))
-    assert.equal((await store.listCanvasProjects(root))[0].name, '外部修改后的工程')
-    await writeFile(file, '{broken')
-    assert.deepEqual(await store.listCanvasProjects(root), [])
-    await writeFile(file, original)
-    assert.equal((await store.listCanvasProjects(root))[0].name, '测试工程')
-    await rm(file)
+    await store.saveCanvasProject(root, first.id, first.revision, { ...first, name: '更新后的工程' })
+    assert.equal((await store.listCanvasProjects(root))[0].name, '更新后的工程')
+    await store.deleteCanvasProject(root, first.id, path => rm(path, { recursive: true }))
     assert.deepEqual(await store.listCanvasProjects(root), [])
   } finally { await rm(root, { recursive: true, force: true }) }
 })
@@ -60,9 +49,9 @@ test('旧工程默认停留两秒，并保留画布顺序和独立停留时间',
   const root = await mkdtemp(join(tmpdir(), 'canvas-project-hold-'))
   try {
     const input = data(), first = await store.saveCanvasProject(root, null, null, input)
-    const path = join(root, '白板画布工程', `${first.id}.json`), raw = JSON.parse(await readFile(path, 'utf8'))
+    const raw = readStored(root, first.id)
     raw.panels.forEach(panel => delete panel.holdSeconds)
-    await writeFile(path, JSON.stringify(raw))
+    writeStored(root, first.id, raw)
     const legacy = await store.loadCanvasProject(root, first.id)
     assert.deepEqual(legacy.panels.map(panel => panel.holdSeconds), [2, 2])
     const updated = await store.saveCanvasProject(root, legacy.id, legacy.revision, { ...legacy, panels: [{ ...legacy.panels[1], holdSeconds: 0 }, { ...legacy.panels[0], holdSeconds: 3.5 }], activePanel: 0 })
@@ -77,9 +66,9 @@ test('旁白按画布保存、空文字兼容旧工程', async () => {
   const root = await mkdtemp(join(tmpdir(), 'canvas-project-narration-'))
   try {
     const input = data(), first = await store.saveCanvasProject(root, null, null, input)
-    const path = join(root, '白板画布工程', `${first.id}.json`), raw = JSON.parse(await readFile(path, 'utf8'))
+    const raw = readStored(root, first.id)
     raw.panels.forEach(panel => delete panel.narration)
-    await writeFile(path, JSON.stringify(raw))
+    writeStored(root, first.id, raw)
     const legacy = await store.loadCanvasProject(root, first.id)
     assert.deepEqual(legacy.panels.map(panel => panel.narration), ['', ''])
     const changed = { ...legacy, panels: [{ ...legacy.panels[0], narration: '第一段\n第二行' }, { ...legacy.panels[1], narration: '' }] }
@@ -96,9 +85,9 @@ test('字幕样式兼容旧工程，设置保存后可恢复并校验范围', as
   const root = await mkdtemp(join(tmpdir(), 'canvas-project-subtitles-'))
   try {
     const first = await store.saveCanvasProject(root, null, null, data())
-    const path = join(root, '白板画布工程', `${first.id}.json`), raw = JSON.parse(await readFile(path, 'utf8'))
+    const raw = readStored(root, first.id)
     delete raw.subtitles
-    await writeFile(path, JSON.stringify(raw))
+    writeStored(root, first.id, raw)
     const legacy = await store.loadCanvasProject(root, first.id)
     assert.deepEqual(legacy.subtitles, { enabled: true, fontSize: 3.3, color: '#ffffff', backgroundColor: '#000000', backgroundOpacity: 72, bottom: 5 })
     const subtitles = { enabled: false, fontSize: 4.5, color: '#ffeecc', backgroundColor: '#223344', backgroundOpacity: 45, bottom: 12 }
