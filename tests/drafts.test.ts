@@ -1167,7 +1167,14 @@ test('新文章先创建并入队，最多三篇并行，切换页面不影响�
   const waitFor = async (check: () => boolean) => { for (let i = 0; i < 200 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 5)); assert.ok(check()) }
   await waitFor(() => releases.length === 3)
   assert.equal((await listDrafts(root)).length, 4); assert.equal(peak, 3)
-  assert.equal((await queue.load(root)).filter(run => run.status === 'queued').length, 1)
+  let queuedRuns = await queue.load(root)
+  const queuedDeadline = Date.now() + 10_000
+  while (!queuedRuns.some(run => run.status === 'queued') && Date.now() < queuedDeadline) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+    queuedRuns = await queue.load(root)
+  }
+  assert.equal(queuedRuns.filter(run => run.status === 'queued').length, 1,
+    queuedRuns.map(run => `${run.request.title} ${run.status} ${run.message ?? ''}`).join('\n'))
   releases.shift()!(); await waitFor(() => releases.length === 3)
   while (releases.length) releases.shift()!()
   const deadline = Date.now() + 10_000

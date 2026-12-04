@@ -78,10 +78,10 @@ export async function finishCanvasMovie(sender: WebContents, id: string): Promis
     job.child.stdin.end(); if (!await job.done || job.cancelled) { if (job.diagnostic) console.error('画布视频编码：', job.diagnostic); throw new Error('白板视频：视频编码失败或已取消。') }
     try { await link(job.encoded, job.output) } catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('白板视频：文件已存在，请选择其他名称。'); throw error }
     finished.set(sender.id, job.output); return job.output
-  } finally { jobs.delete(sender.id); job.child.kill('SIGTERM'); await rm(job.encoded, { force: true }); await rm(job.temp, { recursive: true, force: true }) }
+  } finally { jobs.delete(sender.id); if (job.child.pid) job.child.kill('SIGTERM'); await rm(job.encoded, { force: true }); await rm(job.temp, { recursive: true, force: true }) }
 }
 export async function cancelCanvasMovie(sender: WebContents, id?: string): Promise<void> {
   const job = jobs.get(sender.id); if (!job || (id && job.id !== id)) return
-  jobs.delete(sender.id); job.cancelled = true; job.child.kill('SIGTERM'); await job.done; await rm(job.encoded, { force: true }); await rm(job.temp, { recursive: true, force: true })
+  jobs.delete(sender.id); job.cancelled = true; if (job.child.pid) job.child.kill('SIGTERM'); await job.done; await rm(job.encoded, { force: true }); await rm(job.temp, { recursive: true, force: true })
 }
 export function revealCanvasMovie(sender: WebContents): void { const path = finished.get(sender.id); if (!path) throw new Error('白板视频：没有可显示的导出文件。'); shell.showItemInFolder(path) }
