@@ -1,4 +1,5 @@
 import { solveLayout, type LayoutItem, type LayoutBox } from './layout-solver'
+import { canvasImageLayoutCell, isCanvasImageLayout } from '../../../shared/canvas-image-layout'
 import { whiteboardFonts, defaultWhiteboardFont } from '../../../shared/whiteboard-fonts'
 import type { WhiteboardFontId } from '../../../shared/whiteboard-fonts'
 import type { StoryboardElement, StoryboardRelation, SceneLayout, StickerPosition } from '../../../shared/whiteboard'
@@ -8,12 +9,12 @@ interface ImageData { dataURL: string; width: number; height: number }
 export interface CompileBeat { elements: StoryboardElement[]; image?: ImageData; start: number; duration: number; cues?: number[]; stickerCue?: number; stickerPosition?: StickerPosition }
 export interface CompileScene { titleFont?: WhiteboardFontId; focus: string; layout: SceneLayout; beats: CompileBeat[]; relations?: StoryboardRelation[] }
 type ShapeType = 'rectangle' | 'ellipse' | 'text' | 'image' | 'line' | 'arrow'
-interface RenderElement { id: string; type: ShapeType; x: number; y: number; width: number; height: number; strokeColor: string; backgroundColor: string; fillStyle: string; strokeWidth: number; strokeStyle: string; roughness: number; opacity: number; seed: number; roundness: { type: number } | null; text?: string; fontFamily?: string; fontSize?: number; lineHeight?: number; textAlign?: string; fileId?: string; points?: number[][]; endArrowhead?: string | null; startArrowhead?: string | null }
+interface RenderElement { id: string; type: ShapeType; x: number; y: number; width: number; height: number; strokeColor: string; backgroundColor: string; fillStyle: string; strokeWidth: number; strokeStyle: string; roughness: number; opacity: number; seed: number; roundness: { type: number } | null; text?: string; fontFamily?: string; fontSize?: number; lineHeight?: number; textAlign?: string; textEmphasis?: StoryboardElement['emphasis']; fitText?: boolean; fileId?: string; points?: number[][]; endArrowhead?: string | null; startArrowhead?: string | null }
 const ink: Record<string, string> = { ink: '#1e1e1e', green: '#2f9e44', blue: '#1971c2', red: '#e03131', orange: '#f08c00' }
 const fill: Record<string, string> = { ink: '#e9ecef', green: '#b2f2bb', blue: '#a5d8ff', red: '#ffc9c9', orange: '#ffec99' }
 
 /** Compile only trusted, validated storyboard data into the skill's rendering primitives. */
-export function compileScene(scene: CompileScene, ratio: 'landscape' | 'vertical' = 'landscape') {
+export function compileScene(scene: CompileScene, ratio: 'landscape' | 'vertical' = 'landscape', options?: { showTitle?: boolean; canvasTypography?: boolean }) {
   const vertical = ratio === 'vertical', aspectScale = vertical ? (9 / 16) / (16 / 9) : 1
   const elements: RenderElement[] = [], beatOf: number[] = [], cueOf: (number | null)[] = [], groupOf: (string | null)[] = [], files: Record<string, { dataURL: string }> = {}
   let activeCue: number | null = null, activeGroup: string | null = null, activeFont = defaultWhiteboardFont as string
@@ -30,8 +31,44 @@ export function compileScene(scene: CompileScene, ratio: 'landscape' | 'vertical
   const beatHasImage = (index: number) => !!scene.beats[index].image
   const imageBeats = scene.beats.map((beat, index) => beat.image ? index : -1).filter(index => index >= 0)
   const hasExplicitPositions = scene.beats.some(beat => !!beat.stickerPosition || beat.elements.some(element => element.x !== undefined))
+  const imageTemplate = isCanvasImageLayout(scene.layout)
+  const textGroups = scene.beats.map((beat, bi) => beat.elements.map((element, ei) => ({ element, id: `element:${bi}:${ei}` }))).filter(group => group.length > 0)
+  const orderedText = textGroups.flat()
+  const comparisonGroups = scene.layout === 'columns' && orderedText.length === 2 ? orderedText.map(item => [item]) : textGroups
+  const comparison = scene.layout === 'columns' && comparisonGroups.length >= 2 && comparisonGroups.every(group => group.length <= 2)
+  const textLayout = options?.canvasTypography && !hasImages && !scene.relations?.length
+    && ['list', 'columns', 'spotlight'].includes(scene.layout) && orderedText.length >= 1 && (comparison || orderedText.length <= 6)
+    && orderedText.every(({ element }) => element.type === 'text')
+  const textBoxes = new Map<string, Box>()
+  const displaySizes = new Map<string, number>()
+  if (textLayout) {
+    const groups = comparison ? comparisonGroups : orderedText.map(item => [item])
+    const columnCount = comparison && !vertical ? 2 : 1
+    const rowCount = Math.ceil(groups.length / columnCount)
+    const width = columnCount === 2 ? 715 : 1520
+    const columnGap = 170
+    const rowHeight = Math.min(comparison ? 255 : vertical ? 216 : 196, 570 / rowCount)
+    const top = 520 - rowHeight * rowCount / 2
+    const displaySize = rowCount > 3 && !comparison ? 64 : comparison ? (vertical ? 136 : 103) : (vertical ? 145 : rowCount === 1 ? 122 : 96)
+    groups.forEach((group, index) => {
+      const row = Math.floor(index / columnCount), column = index % columnCount
+      const inRow = Math.min(columnCount, groups.length - row * columnCount)
+      const x = (1920 - inRow * width - (inRow - 1) * columnGap) / 2 + column * (width + columnGap)
+      const height = (rowHeight - 16) / group.length
+      group.forEach(({ id }, indexInGroup) => {
+        textBoxes.set(id, { x, y: top + row * rowHeight + indexInGroup * height, w: width, h: height - (group.length > 1 ? 12 : 0) })
+        displaySizes.set(id, group.length > 1 && indexInGroup === 0 ? displaySize * .68 : displaySize)
+      })
+    })
+  }
   const geometry = (bi: number, ei: number): { item: Box; image: Box } => {
     const n = scene.beats.length, count = scene.beats[bi].elements.length
+    if (imageTemplate) {
+      const index = Math.max(0, imageBeats.indexOf(bi)), countImages = imageBeats.length
+      const cell = canvasImageLayoutCell(isCanvasImageLayout(scene.layout) ? scene.layout : 'image-single', index, vertical)
+      const labels = Math.max(1, count), labelHeight = Math.min(45, 110 / labels), reserve = count ? labelHeight * count + 10 : 0
+      return { image: { ...cell, h: cell.h - reserve }, item: { x: cell.x, y: cell.y + cell.h - reserve + ei * labelHeight, w: cell.w, h: labelHeight - 4 } }
+    }
     if (scene.layout === 'story') {
       const imageIndex = imageBeats.indexOf(bi), secondaryCount = Math.max(1, imageBeats.length - 1)
       const elementIndex = scene.beats.slice(0, bi).reduce((sum, beat) => sum + beat.elements.length, 0) + ei
@@ -96,16 +133,17 @@ export function compileScene(scene: CompileScene, ratio: 'landscape' | 'vertical
   const protectedAreas = scene.layout === 'concentric' ? [{ id:'region', box:vertical ? { x:454,y:230,w:1012,h:320 } : { x:345,y:245,w:610,h:610 } }] : []
   scene.beats.forEach((beat,bi) => {
     if (beat.image) {
-      const area=beat.stickerPosition?{x:100+beat.stickerPosition.x*17.2,y:190+beat.stickerPosition.y*7.15,w:beat.stickerPosition.width*17.2,h:beat.stickerPosition.height*7.15}:geometry(bi,0).image
+      const area=!imageTemplate && beat.stickerPosition?{x:100+beat.stickerPosition.x*17.2,y:190+beat.stickerPosition.y*7.15,w:beat.stickerPosition.width*17.2,h:beat.stickerPosition.height*7.15}:geometry(bi,0).image
       const effectiveWidth=beat.image.width/aspectScale, scale=Math.min(area.w/effectiveWidth,area.h/beat.image.height),w=effectiveWidth*scale,h=beat.image.height*scale
-      layoutItems.push({id:`image:${bi}`,box:{x:area.x+(area.w-w)/2,y:area.y+(area.h-h)/2,w,h},fixed:!!beat.stickerPosition,kind:'image',group:`beat:${bi}`})
+      layoutItems.push({id:`image:${bi}`,box:{x:area.x+(area.w-w)/2,y:area.y+(area.h-h)/2,w,h},fixed:!imageTemplate && !!beat.stickerPosition,kind:'image',group:`beat:${bi}`})
     }
     beat.elements.forEach((el,ei) => {
-      const explicit=el.x!==undefined && el.y!==undefined && el.width!==undefined && el.height!==undefined
-      let box: LayoutBox = explicit ? {x:100+el.x!*17.2,y:190+el.y!*7.15,w:el.width!*17.2,h:el.height!*7.15}:geometry(bi,ei).item
+      const explicit=!imageTemplate && el.x!==undefined && el.y!==undefined && el.width!==undefined && el.height!==undefined
+      const displayBox = explicit ? undefined : textBoxes.get(`element:${bi}:${ei}`)
+      let box: LayoutBox = displayBox ?? (explicit ? {x:100+el.x!*17.2,y:190+el.y!*7.15,w:el.width!*17.2,h:el.height!*7.15}:geometry(bi,ei).item)
       const regionLabel=scene.layout==='concentric' && ei===0
-      if (!explicit && el.type==='text' && !regionLabel) {
-        const centered=vertical||scene.layout==='story'||scene.layout==='spotlight'||scene.layout==='columns'||scene.layout==='steps'
+      if (!displayBox && !explicit && el.type==='text' && !regionLabel) {
+        const centered=vertical||imageTemplate||scene.layout==='story'||scene.layout==='spotlight'||scene.layout==='columns'||scene.layout==='steps'
         const targetSize=scene.layout==='spotlight'?(bi===0&&ei===0?76:56):centered?48:50
         const size=Math.max(10,Math.min(targetSize,box.h/1.3,box.w/Math.max(1,[...el.text].length)*1.05))
         const width=Math.min(box.w,Math.max(size,[...el.text].reduce((sum,ch)=>sum+(/[\u2e80-\u9fff]/.test(ch)?size:size*.6),0))+24)
@@ -116,7 +154,7 @@ export function compileScene(scene: CompileScene, ratio: 'landscape' | 'vertical
   })
   // Treat each list beat as a visual group and share column axes across beats.
   // Custom coordinates remain authoritative; the solver handles any remaining collisions.
-  if (!vertical && scene.layout === 'list' && layoutItems.every(item => !item.fixed)) {
+  if (!textLayout && !vertical && scene.layout === 'list' && layoutItems.every(item => !item.fixed)) {
     const labels=layoutItems.filter(item => item.id.startsWith('element:')), pictures=layoutItems.filter(item => item.kind==='image')
     const labelWidth=Math.max(0,...labels.map(item=>item.box.w)), imageWidth=Math.max(0,...pictures.map(item=>item.box.w)), gap=pictures.length ? 110 : 0
     const left=960-(labelWidth+gap+imageWidth)/2
@@ -134,11 +172,11 @@ export function compileScene(scene: CompileScene, ratio: 'landscape' | 'vertical
   activeGroup = null
   activeCue = 0
   activeFont = scene.titleFont ? whiteboardFonts[scene.titleFont] : defaultWhiteboardFont
-  text(0,scene.focus,{x:105,y:60,w:1450,h:100},ink.green,76)
+  if (options?.showTitle !== false) text(0,scene.focus,{x:105,y:60,w:1450,h:100},ink.green,76)
   scene.beats.forEach((beat,bi) => {
     activeGroup = null
     activeCue = 0
-    if (bi > 0 && scene.layout === 'columns' && !hasExplicitPositions && (beat.image || beat.elements.length > 0)) {
+    if (bi > 0 && scene.layout === 'columns' && !textLayout && !hasExplicitPositions && (beat.image || beat.elements.length > 0)) {
       const gap=30, width=(1720-gap*(scene.beats.length-1))/scene.beats.length, x=100+bi*(width+gap)-gap/2, y=190+bi*715/scene.beats.length
       if (vertical) add(bi,'line',{x:250,y,w:1420,h:0},{strokeColor:'#868e96',strokeStyle:'dashed',strokeWidth:2,points:[[0,0],[1420,0]]})
       else add(bi,'line',{x,y:210,w:0,h:690},{strokeColor:'#868e96',strokeStyle:'dashed',strokeWidth:2,points:[[0,0],[0,690]]})
@@ -157,8 +195,20 @@ export function compileScene(scene: CompileScene, ratio: 'landscape' | 'vertical
       activeCue = el.cue ?? null
       const box=boxFor(bi,ei),color=ink[el.color??'ink'], bg=fill[el.color??'blue']
       if(el.type==='text' || (scene.layout==='concentric' && ei===0)) {
-        const centered=vertical || scene.layout==='story' || (scene.layout==='concentric' && ei===0) || scene.layout==='spotlight' || ((scene.layout==='columns' || scene.layout==='steps') && el.x===undefined)
+        const centered=vertical || imageTemplate || scene.layout==='story' || (scene.layout==='concentric' && ei===0) || scene.layout==='spotlight' || ((scene.layout==='columns' || scene.layout==='steps') && el.x===undefined)
         const targetSize=scene.layout==='spotlight'?(bi===0&&ei===0?76:56):centered?48:50
+        if (options?.canvasTypography && el.type === 'text') {
+          const displaySize = displaySizes.get(`element:${bi}:${ei}`)
+          const isDisplay = displaySize !== undefined
+          const size = displaySize ?? Math.min(targetSize, box.h / 1.3, box.w / Math.max(1, [...el.text].length) * 1.05)
+          const displayColor = { ink: '#29231e', green: '#21663a', blue: '#174b84', red: '#a1252d', orange: '#8a4814' }
+          add(bi, 'text', box, {
+            text: el.text, fontFamily: activeFont, strokeColor: isDisplay ? displayColor[el.color ?? 'ink'] : color,
+            fontSize: Math.max(10, size), lineHeight: isDisplay ? 1.2 : 1.25, textAlign: isDisplay || centered ? 'center' : 'left',
+            textEmphasis: el.emphasis, fitText: isDisplay || undefined, roughness: 0
+          })
+          return
+        }
         const fontSize=Math.max(10,Math.min(targetSize,box.h/1.3,box.w/Math.max(1,[...el.text].length)*1.05))
         const measured=Math.min(box.w,Math.max(fontSize,[...el.text].reduce((sum,ch)=>sum+(/[\u2e80-\u9fff]/.test(ch)?fontSize:fontSize*.6),0)))
         const markWidth=Math.min(box.w,measured+16),markHeight=Math.min(box.h,fontSize*1.2),markX=centered?box.x+(box.w-markWidth)/2:box.x

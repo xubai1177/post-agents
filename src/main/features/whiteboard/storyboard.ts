@@ -2,18 +2,22 @@ export class StoryboardValidationError extends Error {}
 import type { Storyboard, StoryboardBeat, StoryboardScene, StoryboardElement, StoryboardRelation, ElementRef } from '../../../shared/whiteboard'
 import { isWhiteboardFontId } from '../../../shared/whiteboard-fonts'
 import { splitNarration } from '../../../shared/whiteboard-narration'
+import { canvasImageLayoutTemplates, isCanvasImageLayout } from '../../../shared/canvas-image-layout'
 
 function record(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new StoryboardValidationError('分镜格式无效。')
   return value as Record<string, unknown>
 }
-function field(value: unknown, max: number, label: string): string {
-  if (typeof value !== 'string' || !value.trim() || value.length > max || /[\u0000-\u001f\u007f]/.test(value)) throw new StoryboardValidationError(`${label}为空、过长或包含无效字符。`)
+function field(value: unknown, max: number, label: string, multiline = false): string {
+  if (typeof value !== 'string' || !value.trim()) throw new StoryboardValidationError(`${label}为空。`)
+  if (value.length > max) throw new StoryboardValidationError(`${label}超过 ${max} 字。`)
+  const invalid = multiline ? /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/ : /[\u0000-\u001f\u007f]/
+  if (invalid.test(value)) throw new StoryboardValidationError(`${label}包含无效字符。`)
   return value.trim()
 }
 function validateBeat(input: unknown): StoryboardBeat {
   const beat = record(input)
-  const narration = field(beat.narration, 2500, '旁白')
+  const narration = field(beat.narration, 2500, '旁白', true)
   const cueCount = splitNarration(narration).length
   const cue = (value: unknown): number => {
     if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value >= cueCount) throw new StoryboardValidationError('画面出现时间对应的旁白片段无效，请重新选择。')
@@ -55,17 +59,21 @@ function validateBeat(input: unknown): StoryboardBeat {
 export function validateStoryboard(input: unknown): Storyboard {
   const plan = record(input), title = field(plan.title, 80, '视频标题')
   if (!Array.isArray(plan.scenes) || plan.scenes.length < 1 || plan.scenes.length > 100) throw new StoryboardValidationError('分镜需要 1 至 100 个场景。')
-  const scenes = plan.scenes.map((value): StoryboardScene => {
+  const scenes = plan.scenes.map((value, sceneIndex): StoryboardScene => {
     const scene = record(value), focus = field(scene.focus, 80, '画面重点')
     // Read older saved projects without altering their original data until a save is requested.
     if (scene.beats === undefined) {
       if (!Array.isArray(scene.elements) || scene.elements.length < 1 || scene.elements.length > 5) throw new StoryboardValidationError('旧分镜元素无效。')
       const elements = scene.elements.map((value): StoryboardElement => { const item = record(value); if (item.type !== 'text' && item.type !== 'arrow' && item.type !== 'box' && item.type !== 'circle') throw new StoryboardValidationError('不支持的绘制元素。'); return { type: item.type, text: field(item.text, 120, '绘制元素') } })
-      return { focus, layout: 'list', beats: [{ narration: field(scene.narration, 180, '旁白'), sticker: field(scene.sticker, 300, '贴纸描述'), elements }] }
+      return { focus, layout: 'list', beats: [{ narration: field(scene.narration, 180, '旁白', true), sticker: field(scene.sticker, 300, '贴纸描述'), elements }] }
     }
-    if (scene.layout !== 'story' && scene.layout !== 'list' && scene.layout !== 'columns' && scene.layout !== 'steps' && scene.layout !== 'diagram' && scene.layout !== 'concentric' && scene.layout !== 'spotlight') throw new StoryboardValidationError('不支持的场景布局。')
+    if (!isCanvasImageLayout(scene.layout) && scene.layout !== 'story' && scene.layout !== 'list' && scene.layout !== 'columns' && scene.layout !== 'steps' && scene.layout !== 'diagram' && scene.layout !== 'concentric' && scene.layout !== 'spotlight') throw new StoryboardValidationError('不支持的场景布局。')
     if (!Array.isArray(scene.beats) || scene.beats.length < 1 || scene.beats.length > 4) throw new StoryboardValidationError('每个场景需要 1 至 4 个讲解节拍。')
-    const beats = scene.beats.map(beat => validateBeat(beat))
+    const beats = scene.beats.map((beat, beatIndex) => {
+      try { return validateBeat(beat) } catch (error) { if (error instanceof StoryboardValidationError) throw new StoryboardValidationError(`画布 ${sceneIndex + 1}，讲解片段 ${beatIndex + 1}：${error.message}`); throw error }
+    })
+    const template = canvasImageLayoutTemplates.find(item => item.id === scene.layout)
+    if (template && beats.filter(beat => beat.sticker).length !== template.count) throw new StoryboardValidationError('图片数量与布局模板不一致。')
     if (scene.layout === 'story' && !beats.some(beat => beat.sticker)) throw new StoryboardValidationError('故事画面需要至少一张图片。')
     if (scene.layout === 'spotlight' && (beats.length > 3 || beats.some(beat => beat.elements.length > 2))) throw new StoryboardValidationError('重点结论布局最多 3 个节拍，每个节拍最多 2 个元素。')
     if (scene.layout === 'concentric' && (beats.length < 2 || beats.length > 3 || beats.some(beat => beat.elements.length < 1 || beat.elements.length > 3))) throw new StoryboardValidationError('同心区域需要 2 至 3 个节拍，每个节拍需要 1 至 3 个元素。')
@@ -107,7 +115,7 @@ export function validateStoryboard(input: unknown): Storyboard {
   if (plan.subtitleFont !== undefined && !isWhiteboardFontId(plan.subtitleFont)) throw new StoryboardValidationError('字幕字体无效。')
   return { title, scenes, ...(isWhiteboardFontId(plan.subtitleFont) ? { subtitleFont: plan.subtitleFont } : {}) }
 }
-export function parseStoryboardWithWarnings(raw: string): { plan: Storyboard; warnings: string[] } {
+export function parseStoryboardWithWarnings(raw: string, options?: { imageTemplates?: boolean }): { plan: Storyboard; warnings: string[] } {
   if (raw.length > 500000) throw new StoryboardValidationError('分镜数据过长。')
   let value: unknown
   try { value = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')) } catch { throw new StoryboardValidationError('模型未返回有效的分镜数据。') }
@@ -120,13 +128,21 @@ export function parseStoryboardWithWarnings(raw: string): { plan: Storyboard; wa
     if (scene.titleFont !== undefined && !isWhiteboardFontId(scene.titleFont)) { delete scene.titleFont; warnings.push('部分画布标题字体无法识别，已使用默认字体。') }
     if (!Array.isArray(scene.beats)) { scenes.push(scene); continue }
     const originalBeats = scene.beats
-    for (let start = 0; start < originalBeats.length; start += 4) {
-      const beats = originalBeats.slice(start, start + 4).map(record)
+    const isImageTemplate = isCanvasImageLayout(scene.layout) || (options?.imageTemplates === true && scene.layout === 'story')
+    const chunkSize = 4
+    for (let start = 0; start < originalBeats.length; start += chunkSize) {
+      const beats = originalBeats.slice(start, start + chunkSize).map(record)
       const elementMaps: Map<number, number>[] = []
       const current: Record<string, unknown> = { ...scene, beats }
       const label = `画布 ${scenes.length + 1}`
-      if (originalBeats.length > 4) warnings.push(`${label}：原场景节拍较多，已拆分画布，请检查衔接。`)
-      let needsList = !['story', 'list', 'columns', 'steps', 'diagram', 'concentric', 'spotlight'].includes(String(current.layout))
+      if (originalBeats.length > chunkSize) warnings.push(`${label}：原场景节拍较多，已拆分画布，请检查衔接。`)
+      if (isImageTemplate) {
+        const count = beats.filter(beat => typeof beat.sticker === 'string' && beat.sticker.trim()).length
+        const chosen = canvasImageLayoutTemplates.find(template => template.id === current.layout && template.count === count)
+        const actual = chosen?.id ?? (count === 1 ? 'image-single' : count === 2 ? 'image-pair' : count === 3 ? 'image-triad' : count === 4 ? 'image-grid' : 'list')
+        if (current.layout !== actual) { current.layout = actual; warnings.push(`${label}：已按图片数量调整布局模板，请检查画面。`) }
+      }
+      let needsList = !isCanvasImageLayout(current.layout) && !['story', 'list', 'columns', 'steps', 'diagram', 'concentric', 'spotlight'].includes(String(current.layout))
       if (current.layout === 'spotlight' && (beats.length > 3 || beats.some(b => Array.isArray(b.elements) && b.elements.length > 2))) needsList = true
       if (current.layout === 'concentric' && (beats.length < 2 || beats.length > 3 || beats.some(b => !Array.isArray(b.elements) || b.elements.length < 1 || b.elements.length > 3))) needsList = true
       if (current.layout === 'diagram' && (beats.reduce((sum, b) => sum + (Array.isArray(b.elements) ? b.elements.length : 0), 0) < 1 || beats.reduce((sum, b) => sum + (Array.isArray(b.elements) ? b.elements.length : 0), 0) > 12)) needsList = true

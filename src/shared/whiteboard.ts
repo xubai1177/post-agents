@@ -1,7 +1,7 @@
 import type { Result } from './settings'
 import type { WhiteboardFontId } from './whiteboard-fonts'
 export type DrawingKind = 'text' | 'arrow' | 'box' | 'circle'
-export type SceneLayout = 'story' | 'list' | 'columns' | 'steps' | 'diagram' | 'concentric' | 'spotlight'
+export type SceneLayout = 'image-single' | 'image-pair' | 'image-feature' | 'image-triad' | 'image-strip' | 'image-grid' | 'story' | 'list' | 'columns' | 'steps' | 'diagram' | 'concentric' | 'spotlight'
 export type DrawingColor = 'ink' | 'green' | 'blue' | 'red' | 'orange'
 export type DrawingEmphasis = 'highlight' | 'circle' | 'underline'
 export interface StoryboardElement { font?: WhiteboardFontId; type: DrawingKind; text: string; emphasis?: DrawingEmphasis; color?: DrawingColor; cue?: number; x?: number; y?: number; width?: number; height?: number }
@@ -21,10 +21,11 @@ export interface LocalBackgroundItem { group: LocalBackgroundGroup; filename: st
 export interface CanvasImageUsage { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null; images: number | null }
 export interface CanvasAssetGeneration { asset: CanvasAsset; model: string; usage: CanvasImageUsage }
 export interface CanvasGenerationProgress { phase: 'analysis' | 'narration' | 'storyboard' | 'review' | 'images' | 'voice' | 'alignment'; completed?: number; total?: number; images?: { completed: number; total: number }; voice?: { completed: number; total: number } }
+export interface CanvasGenerationOptions { generateImages: boolean; ratio?: 'landscape' | 'vertical' }
 export interface CanvasGenerationRecordView {
   active: boolean
   progress: CanvasGenerationProgress | null
-  id: string; topic: string; status: 'running' | 'failed' | 'stopped' | 'interrupted' | 'complete'; stage: CanvasGenerationProgress['phase'] | 'canvas' | 'complete'; analysis: string | null; narration: string | null; storyboard: Storyboard | null; review: string | null; warnings: string[]; projectId: string | null; targetProjectId: string | null; projectAvailable: boolean; generationConfig: import('./whiteboard-generation').WhiteboardGenerationConfig; updatedAt: string; error: string | null
+  id: string; topic: string; generateImages: boolean; status: 'running' | 'failed' | 'stopped' | 'interrupted' | 'complete'; stage: CanvasGenerationProgress['phase'] | 'canvas' | 'complete'; analysis: string | null; narration: string | null; storyboard: Storyboard | null; review: string | null; warnings: string[]; projectId: string | null; targetProjectId: string | null; projectAvailable: boolean; generationConfig: import('./whiteboard-generation').WhiteboardGenerationConfig; updatedAt: string; error: string | null
   timings: { totalMs: number; imagesMs: number; voiceMs: number } | null
   calls: { stage: 'analysis' | 'narration' | 'storyboard' | 'review' | 'alignment'; status: 'running' | 'success' | 'failed' | 'interrupted'; model: string; inputTokens: number | null; outputTokens: number | null; totalTokens: number | null; durationMs: number | null }[]
 }
@@ -34,7 +35,7 @@ export interface CanvasWindowApi {
   listFonts: () => Promise<Result<string[]>>
   cancelGeneration: () => Promise<Result<void>>
   onGenerationProgress: (callback: (progress: CanvasGenerationProgress) => void) => () => void
-  generateProject: (topic: string, voice: import('./canvas-project').CanvasProjectData['voice'], target: { id: string; revision: string }) => Promise<Result<{ project: import('./canvas-project').CanvasProject; warnings: string[] }>>
+  generateProject: (topic: string, voice: import('./canvas-project').CanvasProjectData['voice'], target: { id: string; revision: string }, options?: CanvasGenerationOptions) => Promise<Result<{ project: import('./canvas-project').CanvasProject; warnings: string[] }>>
   listGenerationRecords: () => Promise<Result<CanvasGenerationRecordView[]>>
   listActiveGenerations: () => Promise<Result<CanvasActiveGeneration[]>>
   listQueuedProjects: () => Promise<Result<CanvasQueuedProject[]>>
@@ -54,14 +55,19 @@ export interface CanvasWindowApi {
   generateVoice: (id: string, revision: string, panelId: string, snapshot?: import('./canvas-project').CanvasVoiceSnapshot) => Promise<Result<void>>
   previewVoice: (id: string, data: import('./canvas-project').CanvasVoiceSnapshot, panelId: string) => Promise<Result<string>>
   listProjects: () => Promise<Result<import('./canvas-project').CanvasProjectSummary[]>>
+  projectThumbnail: (id: string) => Promise<Result<string | null>>
   projectMigrationWarnings: () => Promise<Result<string[]>>
   copyProject: (id: string) => Promise<Result<import('./canvas-project').CanvasProject>>
+  exportProject: (id: string) => Promise<Result<boolean>>
+  importProject: () => Promise<Result<import('./canvas-project').CanvasProject | null>>
   deleteProject: (id: string) => Promise<Result<void>>
   loadProject: (id: string) => Promise<Result<import('./canvas-project').CanvasProject>>
   saveProject: (id: string | null, revision: string | null, data: import('./canvas-project').CanvasProjectData) => Promise<Result<import('./canvas-project').CanvasProject>>
   listLocalBackgrounds: () => Promise<Result<LocalBackgroundItem[]>>
   readLocalBackground: (group: LocalBackgroundGroup, filename: string) => Promise<Result<CanvasAsset>>
   close: () => Promise<Result<void>>
+  confirmClose: () => Promise<Result<void>>
+  onCloseBlocked: (callback: () => void) => () => void
   appearance: () => Promise<Result<{ appearance: import('./settings').AppearanceMode; accentColor: string; panelOpacity: number }>>
   importImage: () => Promise<Result<CanvasAsset | null>>
   generateImage: (description: string, purpose?: 'sticker' | 'background', ratio?: 'landscape' | 'vertical') => Promise<Result<CanvasAssetGeneration>>

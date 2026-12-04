@@ -40,9 +40,10 @@ test('配音缺失时不调用模型并保留现有工程', async () => {
 test('关联元素的时机同步，互相矛盾的建议不生效', () => {
  const project = input(), panel = project.panels[0], group = randomUUID()
  panel.items[0].cueGroup = group; panel.items[1].cueGroup = group; panel.items[1].cueOffset = 0
+ panel.items.push(item('独立开场', 0, 2))
  const suggestion = (id, cueText) => ({ id, cueText })
  const moved = api.applyCanvasCueSuggestions(project, { panels: [{ panelId: panel.id, items: [suggestion(panel.items[1].id, '然后发生结果')] }] })
- assert.deepEqual(moved.data.panels[0].items.map(item => item.cueOffset), [5, 5])
+ assert.deepEqual(moved.data.panels[0].items.map(item => item.cueOffset), [5, 5, 0])
  const conflict = api.applyCanvasCueSuggestions(project, { panels: [{ panelId: panel.id, items: [suggestion(panel.items[0].id, '准备开始'), suggestion(panel.items[1].id, '然后发生结果')] }] })
  assert.equal(conflict.changed, false); assert.ok(conflict.warnings.some(message => message.includes('不一致')))
 })
@@ -56,4 +57,36 @@ test('模型可适度调整生成元素的绘制时长，非法数值和手工�
  panel.items[0].cueOffset = undefined
  const manual = api.applyCanvasCueSuggestions(project, { panels: [{ panelId: panel.id, items: [{ id: panel.items[0].id, cueText: '准备开始', duration: 2.5 }] }] })
  assert.equal(manual.changed, false)
+})
+
+test('时机审阅不能推迟唯一的开场图片', () => {
+ const project = input(), panel = project.panels[0]
+ panel.items[0].kind = 'image'; panel.items[0].cueOffset = 0
+ const result = api.applyCanvasCueSuggestions(project, { panels: [{ panelId: panel.id, items: [{ id: panel.items[0].id, cueText: '然后发生结果' }] }] })
+ assert.equal(result.data.panels[0].items[0].cueOffset, 0)
+ assert.ok(result.warnings.some(value => value.includes('开场画面')))
+})
+
+test('配音对齐保留唯一的开场文字及其关联部件，仍应用其他有效调整', () => {
+ const project = input(), panel = project.panels[0], [first, second] = panel.items
+ const mark = { ...item('', 0, 1), kind: 'circle', cueGroup: randomUUID() }
+ first.cueGroup = mark.cueGroup
+ second.drawOrder = 2
+ panel.cueNarration = panel.narration
+ panel.items.splice(1, 0, mark)
+ const voice = { panelId: panel.id, state: 'ready', duration: 6, captions: [{ text: '准备开始。', start: 0, duration: 2 }, { text: '然后发生结果。', start: 2, duration: 4 }] }
+ const inputSuggestions = { panels: [{ panelId: panel.id, items: [{ id: mark.id, cueText: '然后发生结果' }, { id: second.id, cueText: '发生结果' }] }] }
+ const result = api.applyCanvasCueSuggestions(project, inputSuggestions, undefined, [voice])
+ assert.deepEqual(result.data.panels[0].items.map(x => x.cueOffset), [0, 0, 7])
+ assert.ok(result.warnings.some(value => value.includes('开场画面')))
+ const withAnotherOpening = { ...panel, items: [...panel.items, item('另一开场', 0, 3)] }
+ const allowed = api.applyCanvasCueSuggestions({ ...project, panels: [withAnotherOpening] }, inputSuggestions, undefined, [voice])
+ assert.deepEqual(allowed.data.panels[0].items.map(x => x.cueOffset), [5, 5, 7, 0])
+})
+
+test('使用真实配音和图片时序找出需要语义复核的静止区间', () => {
+ const items = [{ kind: 'image', start: 0, end: 1.5 }, { kind: 'image', start: 4, end: 5.5 }]
+ const captions = [{ text: '开场。', start: 0, duration: 3 }, { text: '后续内容。', start: 5, duration: 6 }]
+ assert.deepEqual(api.visualTimingGaps(11, items, captions), [{ start: 5.5, end: 11, narration: '后续内容。' }])
+ assert.deepEqual(api.visualTimingGaps(8, items, captions), [])
 })

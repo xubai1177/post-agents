@@ -1,1 +1,1 @@
-export function storyboardContext(analysis: string, narration: string): string { return `以下是已经生成的内容策划和讲解稿。请以讲解稿为主拆解场景，尽量保留讲解内容和重要细节；先构思每个场景的主体、动作或变化，以及它们如何解释讲解；优先用图片和图形讲清内容，只用必要的短文字补充名称、数据或结论，不要逐句展示旁白，也不要只把关键词配装饰。必要时增加场景，但不得编造事实。\n内容策划：\n${analysis}\n讲解稿：\n${narration}` }
+export function storyboardContext(analysis: string, narration: string): string { return `以下是已经生成的内容策划和旁白。分镜为已有旁白服务：按自然语义拆分并保留旁白原文与顺序、表达意图和情绪，不为凑画布或方便画面改写、增删或编造旁白。根据内容构思适合的图片和图形；画面中的假设细节不得冒充事实。文字只作必要补充，不要逐句展示旁白，也不要把关键词配作装饰。\n内容策划：\n${analysis}\n旁白：\n${narration}` }

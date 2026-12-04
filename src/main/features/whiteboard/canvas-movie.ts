@@ -36,6 +36,7 @@ export async function startCanvasMovie(sender: WebContents, root: string, id: st
   if (saved.revision !== revision) throw new Error('白板视频：工程已在外部修改，请重新打开后导出。')
   const { id: _id, revision: _revision, updatedAt: _updatedAt, ...snapshot } = saved
   if (JSON.stringify(data) !== JSON.stringify(snapshot)) throw new Error('白板视频：请先保存工程，再导出视频。')
+  if (data.panels.some(panel => panel.background.image?.startsWith('asset:') || panel.items.some(item => item.image?.startsWith('asset:')))) throw new Error('白板视频：画布中有缺失的图片，请重新关联后导出。')
   if (data.panels.every(panel => !panel.items.length && !panel.narration.trim() && ((!panel.background.image && panel.background.color.toLowerCase() === '#ffffff') || panel.background.image === lightWoodImage))) throw new Error('白板视频：工程没有内容，请先添加画面或旁白。')
   if (new Set(data.panels.map(panel => panel.ratio)).size !== 1) throw new Error('白板视频：画布比例不一致，请统一横竖比例后导出。')
   const media = await canvasPlaybackMedia(root, id, data, subtitles, true)

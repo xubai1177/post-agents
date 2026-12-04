@@ -1,9 +1,10 @@
-import { app, BrowserWindow, dialog, type WebContents } from 'electron'
+import { app, BrowserWindow, type WebContents } from 'electron'
 import { join } from 'node:path'
 
 let canvasWindow: BrowserWindow | null = null
 let loading: Promise<void> | null = null
 let workspace: string | null = null
+let closeConfirmed = false
 
 /** Only one editor can be open, so repeated opens keep its unsaved canvas intact. */
 export async function openCanvasWindow(root: string): Promise<void> {
@@ -24,13 +25,13 @@ export async function openCanvasWindow(root: string): Promise<void> {
   workspace = root
   window.on('page-title-updated', event => event.preventDefault())
   window.webContents.on('will-prevent-unload', event => {
-    const choice = dialog.showMessageBoxSync(window, { type: 'warning', buttons: ['继续编辑', '关闭画布'], defaultId: 0, cancelId: 0, title: '关闭画布？', message: '未保存的工程更改将在关闭后丢失。', detail: '正在进行的生成或导出也会中断。' })
-    if (choice === 1) event.preventDefault()
+    if (closeConfirmed) { closeConfirmed = false; event.preventDefault(); return }
+    window.webContents.send('whiteboard:canvas-close-blocked')
   })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', event => event.preventDefault())
   window.once('ready-to-show', () => { if (!window.isDestroyed()) window.show() })
-  window.on('closed', () => { if (canvasWindow === window) { canvasWindow = null; workspace = null } })
+  window.on('closed', () => { if (canvasWindow === window) { canvasWindow = null; workspace = null; closeConfirmed = false } })
   loading = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
     ? (() => { const url = new URL(process.env.ELECTRON_RENDERER_URL!); url.hash = 'whiteboard-canvas'; return window.loadURL(url.toString()) })()
     : window.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'whiteboard-canvas' })
@@ -41,6 +42,11 @@ export function isCanvasWindow(sender: WebContents): boolean {
 }
 export function closeCanvasWindow(sender: WebContents): void {
   if (!isCanvasWindow(sender) || !canvasWindow) throw new Error('白板视频：无法关闭该窗口。')
+  canvasWindow.close()
+}
+export function confirmCloseCanvasWindow(sender: WebContents): void {
+  if (!isCanvasWindow(sender) || !canvasWindow) throw new Error('白板视频：无法关闭该窗口。')
+  closeConfirmed = true
   canvasWindow.close()
 }
 

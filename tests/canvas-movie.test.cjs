@@ -10,9 +10,17 @@ const { buildSync } = require('esbuild')
 const bundleDir = mkdtempSync(join(tmpdir(), 'canvas-movie-test-'))
 const stub = join(bundleDir, 'electron.cjs'), output = join(bundleDir, 'bundle.cjs')
 writeFileSync(stub, `exports.app={isPackaged:false,getAppPath:()=>process.cwd()};exports.BrowserWindow={fromWebContents:()=>({})};exports.dialog={showSaveDialog:async()=>({canceled:false,filePath:process.env.CANVAS_TEST_OUTPUT})};exports.shell={showItemInFolder:()=>{}}`)
-buildSync({ stdin: { contents: `export * from './src/main/features/whiteboard/canvas-project'; export * from './src/main/features/whiteboard/canvas-voice'; export * from './src/main/features/whiteboard/canvas-movie'`, resolveDir: process.cwd(), loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', external: ['better-sqlite3'], alias: { electron: stub }, outfile: output, logLevel: 'silent' })
+buildSync({ stdin: { contents: `export * from './src/main/features/whiteboard/canvas-project'; export * from './src/main/features/whiteboard/canvas-voice'; export * from './src/main/features/whiteboard/canvas-movie'; export * from './src/shared/canvas-playback'`, resolveDir: process.cwd(), loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', external: ['better-sqlite3'], alias: { electron: stub }, outfile: output, logLevel: 'silent' })
 const api = require(output)
 after(() => rm(bundleDir, { recursive: true, force: true }))
+test('静止画面仅在字幕或元素可见性改变时重新绘制', () => {
+  const panel = { id: 'panel', items: [{ id: 'a' }, { id: 'b', hideAt: 5 }] }
+  const data = { panels: [panel] }, playback = { schedule: { ok: true, duration: 10, panels: [{ panelId: 'panel', start: 0, end: 10, drawingEnd: 2 }] }, media: [{ panelId: 'panel', captions: [{ text: '一', start: 2, duration: 2 }, { text: '二', start: 4, duration: 3 }] }] }
+  assert.equal(api.staticCanvasFrameKey(data, playback, 1, true), null)
+  assert.equal(api.staticCanvasFrameKey(data, playback, 2, true), api.staticCanvasFrameKey(data, playback, 3, true))
+  assert.notEqual(api.staticCanvasFrameKey(data, playback, 3, true), api.staticCanvasFrameKey(data, playback, 4, true))
+  assert.notEqual(api.staticCanvasFrameKey(data, playback, 4.5, true), api.staticCanvasFrameKey(data, playback, 5, true))
+})
 function wav() { const data = Buffer.alloc(4800), h = Buffer.alloc(44); h.write('RIFF'); h.writeUInt32LE(data.length + 36,4); h.write('WAVEfmt ',8); h.writeUInt32LE(16,16); h.writeUInt16LE(1,20); h.writeUInt16LE(1,22); h.writeUInt32LE(24000,24); h.writeUInt32LE(48000,28); h.writeUInt16LE(2,32); h.writeUInt16LE(16,34); h.write('data',36); h.writeUInt32LE(data.length,40); return Buffer.concat([h,data]) }
 test('默认浅木纹的空画布仍不能导出空视频', async () => {
   const root = await mkdtemp(join(tmpdir(), 'canvas-empty-wood-')), sender = new EventEmitter(); sender.id = 4321; sender.isDestroyed = () => false

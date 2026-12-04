@@ -12,6 +12,7 @@ import { registerUpdates } from './features/updates/updates'
 import { registerWorkspace } from './ipc/workspace-ipc'
 import { loadEnvFile } from 'node:process'
 import { release } from 'node:os'
+import { startCanvasMcp } from './mcp/canvas-server'
 
 // 保留原有数据目录，改名后仍可读取现有设置。
 const existingUserDataPath = join(app.getPath('appData'), 'post-agents-app')
@@ -60,6 +61,7 @@ try { loadEnvFile(join(app.getAppPath(), '.env')) } catch (error) {
 }
 
 app.whenReady().then(() => {
+  if (process.argv.includes('--canvas-mcp')) { startCanvasMcp(); return }
   if (process.platform === 'darwin') app.dock?.setIcon(join(app.getAppPath(), 'src/renderer/public/icon.png'))
   registerSettings()
   registerDrafts()

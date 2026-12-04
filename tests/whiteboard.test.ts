@@ -450,8 +450,8 @@ test('模型遗漏元素数组或拆分故事时保留图片和纯旁白', () =>
 })
 
 test('重新生成时升级旧默认提示词并保留自定义提示词', async () => {
-  const { defaultWhiteboardGenerationConfig, previousDefaultAnalysisPrompt, previousDefaultNarrationPrompt, previousDefaultReviewPrompt, upgradeDefaultWhiteboardGenerationConfig } = await import('../src/shared/whiteboard-generation')
-  const { defaultStoryboardPrompt, previousEmptyBeatStoryboardPrompt } = await import('../src/shared/whiteboard-storyboard-default')
+  const { defaultWhiteboardGenerationConfig, previousGenerationConfig, previousIntentGenerationConfig, previousDefaultAnalysisPrompt, previousDefaultNarrationPrompt, previousDefaultReviewPrompt, upgradeDefaultWhiteboardGenerationConfig } = await import('../src/shared/whiteboard-generation')
+  const { defaultStoryboardPrompt, previousThreeTemplateStoryboardPrompt, previousImageLedStoryboardPrompt, previousNarrationStoryboardPrompt, previousIntentStoryboardPrompt, previousDefaultCreativeStoryboardPrompt, previousEmptyBeatStoryboardPrompt } = await import('../src/shared/whiteboard-storyboard-default')
   const saved = { ...defaultWhiteboardGenerationConfig, storyboard: previousEmptyBeatStoryboardPrompt }
   assert.equal(upgradeDefaultWhiteboardGenerationConfig(saved).storyboard, defaultStoryboardPrompt)
   assert.equal(upgradeDefaultWhiteboardGenerationConfig({ ...saved, storyboard: '我的自定义要求' }).storyboard, '我的自定义要求')
@@ -462,6 +462,15 @@ test('重新生成时升级旧默认提示词并保留自定义提示词', async
   assert.equal(upgradeDefaultWhiteboardGenerationConfig(legacy).narration, defaultWhiteboardGenerationConfig.narration)
   assert.equal(upgradeDefaultWhiteboardGenerationConfig({ ...legacy, analysis: '自定义策划', narration: '自定义讲解' }).analysis, '自定义策划')
   assert.equal(upgradeDefaultWhiteboardGenerationConfig({ ...legacy, analysis: '自定义策划', narration: '自定义讲解' }).narration, '自定义讲解')
+  const recent = { ...previousGenerationConfig, storyboard: previousDefaultCreativeStoryboardPrompt }
+  assert.deepEqual(upgradeDefaultWhiteboardGenerationConfig(recent), defaultWhiteboardGenerationConfig)
+  assert.equal(recent.storyboard, previousDefaultCreativeStoryboardPrompt)
+  const intent = { ...previousIntentGenerationConfig, storyboard: previousIntentStoryboardPrompt }
+  assert.deepEqual(upgradeDefaultWhiteboardGenerationConfig(intent), defaultWhiteboardGenerationConfig)
+  assert.equal(upgradeDefaultWhiteboardGenerationConfig({ ...defaultWhiteboardGenerationConfig, storyboard: previousNarrationStoryboardPrompt }).storyboard, defaultStoryboardPrompt)
+  assert.equal(upgradeDefaultWhiteboardGenerationConfig({ ...defaultWhiteboardGenerationConfig, storyboard: previousImageLedStoryboardPrompt }).storyboard, defaultStoryboardPrompt)
+  assert.equal(upgradeDefaultWhiteboardGenerationConfig({ ...defaultWhiteboardGenerationConfig, storyboard: previousThreeTemplateStoryboardPrompt }).storyboard, defaultStoryboardPrompt)
+  assert.equal(upgradeDefaultWhiteboardGenerationConfig({ ...intent, narration: '保留我自定义的旁白要求' }).narration, '保留我自定义的旁白要求')
   assert.equal(saved.storyboard, previousEmptyBeatStoryboardPrompt)
 })
 
@@ -503,4 +512,100 @@ test('模型字体只接受内置字体，未知字体降级并提示', () => {
   const fallback = parseStoryboardWithWarnings(JSON.stringify(bad))
   assert.equal(fallback.plan.subtitleFont, undefined); assert.equal(fallback.plan.scenes[0].titleFont, undefined)
   assert.equal(fallback.plan.scenes[0].beats[0].elements[0].font, undefined); assert.ok(fallback.warnings.length >= 3)
+})
+
+test('六种图片模板支持横竖画布并保持图片可见', () => {
+  const picture = { dataURL: 'x', width: 100, height: 100 }
+  for (const [layout, count] of [['image-single', 1], ['image-pair', 2], ['image-feature', 2], ['image-triad', 3], ['image-strip', 3], ['image-grid', 4]] as const) for (const ratio of ['landscape', 'vertical'] as const) {
+    const beats = Array.from({ length: count }, (_, i) => ({ narration: `内容${i}。`, sticker: `图片${i}`, elements: [] }))
+    assert.equal(validateStoryboard({ title: '测试', scenes: [{ focus: '画面', layout, beats }] }).scenes[0].layout, layout)
+    const rendered = compileScene({ focus: '画面', layout, beats: beats.map(item => ({ ...item, image: picture, start: 0, duration: 2 })) }, ratio, { showTitle: false })
+    const images = rendered.elements.filter(item => item.type === 'image')
+    assert.equal(images.length, count); assert.equal(rendered.layoutIssues.length, 0)
+    assert.ok(images.every(item => item.width > 200 && item.height > 100))
+    if (layout === 'image-triad') { assert.ok(images[0].y < images[1].y); assert.ok(images[1].x < images[2].x) }
+  }
+})
+
+test('模板图片数量不符时根据实际图片调整，超过四张拆分且保留旁白', () => {
+  const beats = Array.from({ length: 5 }, (_, i) => ({ narration: `第${i}句。`, sticker: `图片${i}`, elements: [] }))
+  const result = parseStoryboardWithWarnings(JSON.stringify({ title: '测试', scenes: [{ focus: '场景', layout: 'image-pair', beats }] }))
+  assert.deepEqual(result.plan.scenes.map(item => item.layout), ['image-grid', 'image-single'])
+  assert.equal(result.plan.scenes.flatMap(item => item.beats).map(item => item.narration).join(''), beats.map(item => item.narration).join(''))
+  assert.equal(result.plan.scenes.flatMap(item => item.beats).length, 5)
+})
+
+test('图片服务错误区分状态并隐藏响应内容', async () => {
+  const { requestImageWithUsage, ImageProviderError } = await import('../src/main/infrastructure/image-provider')
+  const old = globalThis.fetch
+  try {
+    for (const [status, reason] of [[401, 'auth'], [404, 'not-found'], [429, 'limited'], [503, 'service']] as const) {
+      globalThis.fetch = async () => new Response('secret', { status })
+      await assert.rejects(requestImageWithUsage({ apiUrl: 'https://example.com/v1', apiKey: 'secret', model: 'test' }, '提示词'), error => error instanceof ImageProviderError && error.reason === reason && !error.message.includes('secret'))
+    }
+  } finally { globalThis.fetch = old }
+})
+
+test('默认分镜中旧故事布局回退到图片模板，保留历史及自定义布局', () => {
+  const raw = JSON.stringify({ title: '测试', scenes: [{ focus: '画面', layout: 'story', beats: [{ narration: '开场。', sticker: '开场图', elements: [] }, { narration: '变化。', sticker: '后续图', elements: [] }] }] })
+  assert.equal(parseStoryboardWithWarnings(raw).plan.scenes[0].layout, 'story')
+  assert.equal(parseStoryboardWithWarnings(raw, { imageTemplates: true }).plan.scenes[0].layout, 'image-pair')
+})
+
+test('分镜保留模型所选的同数量布局，而不是按图片张数覆盖', () => {
+  for (const layout of ['image-pair', 'image-feature', 'image-triad', 'image-strip', 'image-grid'] as const) {
+    const count = layout === 'image-grid' ? 4 : layout === 'image-triad' || layout === 'image-strip' ? 3 : 2
+    const beats = Array.from({ length: count }, (_, i) => ({ narration: `内容${i}。`, sticker: `图${i}`, elements: [] }))
+    assert.equal(parseStoryboardWithWarnings(JSON.stringify({ title: '主题', scenes: [{ focus: '画面', layout, beats }] }), { imageTemplates: true }).plan.scenes[0].layout, layout)
+  }
+})
+
+test('分镜旁白允许保留换行和制表符，画面锚点仍能对应原文', () => {
+  const narration = '开场说明。\n\n接下来\t继续讲解。'
+  const input = { title: '主题', scenes: [{ focus: '画面', layout: 'image-single', beats: [{ narration, sticker: '画面', stickerCueText: '接下来\t继续讲解', elements: [] }] }] }
+  const result = parseStoryboardWithWarnings(JSON.stringify(input))
+  assert.equal(result.plan.scenes[0].beats[0].narration, narration)
+  assert.equal(result.plan.scenes[0].beats[0].stickerCue, 1)
+  const compiled = compileScene({ ...result.plan.scenes[0], beats: result.plan.scenes[0].beats.map(beat => ({ ...beat, image: { dataURL: 'x', width: 100, height: 100 }, start: 0, duration: 5 })) }, 'landscape', { showTitle: false })
+  assert.equal(compiled.cueOf?.find(value => value !== null), 1)
+})
+
+test('生成画布放大主文字并根据横竖画幅对齐对照，强调附着在文字上', () => {
+  const make = (ratio: 'landscape' | 'vertical') => compileScene({ focus: '对比', layout: 'columns', beats: [{ start: 0, duration: 5, elements: [{ type: 'text', text: '大家：活' }, { type: 'text', text: '他：整体', emphasis: 'circle' }] }] }, ratio, { showTitle: false, canvasTypography: true })
+  const horizontal = make('landscape'), vertical = make('vertical')
+  for (const result of [horizontal, vertical]) {
+    assert.deepEqual(result.elements.map(element => element.type), ['text', 'text'])
+    assert.ok(result.elements.every(element => (element.fontSize ?? 0) > 76 && element.fitText))
+    assert.equal(result.elements[1].textEmphasis, 'circle')
+    assert.deepEqual(result.layoutIssues, [])
+  }
+  assert.equal(horizontal.elements[0].y, horizontal.elements[1].y)
+  assert.ok(horizontal.elements[0].x + horizontal.elements[0].width < horizontal.elements[1].x)
+  assert.equal(vertical.elements[0].x, vertical.elements[1].x)
+  assert.ok(vertical.elements[0].y + vertical.elements[0].height < vertical.elements[1].y)
+})
+
+test('数字对比把标签和带单位的数值放在同一组，保留清晰的字号层次', () => {
+  const beats = ['18 分钟', '10 分钟'].map((value, index): Parameters<typeof compileScene>[0]['beats'][number] => ({
+    start: index, duration: 1, elements: [{ type: 'text', text: index === 0 ? '人工整理' : '使用模板' }, { type: 'text', text: value }]
+  }))
+  for (const ratio of ['landscape', 'vertical'] as const) {
+    const result = compileScene({ focus: '用时对比', layout: 'columns', beats }, ratio, { showTitle: false, canvasTypography: true })
+    const [firstLabel, firstValue, secondLabel, secondValue] = result.elements
+    assert.equal(firstValue.text, '18 分钟')
+    assert.equal(secondValue.text, '10 分钟')
+    assert.equal(firstLabel.x, firstValue.x)
+    assert.equal(secondLabel.x, secondValue.x)
+    assert.ok((firstValue.fontSize ?? 0) > (firstLabel.fontSize ?? 0))
+    assert.ok((secondValue.fontSize ?? 0) > (secondLabel.fontSize ?? 0))
+    assert.ok(secondValue.y + secondValue.height < 900)
+    assert.deepEqual(result.layoutIssues, [])
+  }
+})
+
+test('分镜旁白错误标明画布、片段和原因，拒绝有害控制字符', () => {
+  const make = (narration: string) => JSON.stringify({ title: '主题', scenes: [{ focus: '画面', layout: 'list', beats: [{ narration, sticker: '', elements: [] }] }] })
+  assert.throws(() => parseStoryboardWithWarnings(make(' \n\t ')), /画布 1，讲解片段 1：旁白为空/)
+  assert.throws(() => parseStoryboardWithWarnings(make('字'.repeat(2501))), /画布 1，讲解片段 1：旁白超过 2500 字/)
+  assert.throws(() => parseStoryboardWithWarnings(make('前\u0000后')), /画布 1，讲解片段 1：旁白包含无效字符/)
 })

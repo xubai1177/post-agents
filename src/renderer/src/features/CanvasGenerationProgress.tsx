@@ -1,4 +1,4 @@
-import runningGirl from '../assets/canvas-running-girl.png'
+import runningGirl from '../assets/canvas-running-sprites-v1.png'
 import type { CanvasGenerationProgress as GenerationProgress } from '../../../shared/whiteboard'
 import { canvasOverallProgress } from './canvas-overall-progress'
 
@@ -13,7 +13,7 @@ const stages: { id: GenerationProgress['phase']; label: string; action: string }
 ]
 
 export function CanvasProjectProgress({ progress }: { progress: GenerationProgress | null }) {
-  const parallel = progress?.images && progress.voice
+  const parallel = progress?.images && progress.images.total > 0 && progress.voice
   const percent = canvasOverallProgress(progress)
   const label = parallel ? '图片与配音处理' : stages.find(item => item.id === progress?.phase)?.action ?? '正在准备生成'
   return <span className="wb-project-progress">
@@ -24,8 +24,8 @@ export function CanvasProjectProgress({ progress }: { progress: GenerationProgre
 
 export function CanvasGenerationProgress({ progress, cancelling }: { progress: GenerationProgress | null; cancelling: boolean }) {
   return <div className="wb-generation-loading-content" role="status" aria-live="polite">
-    <img className="wb-running-person" src={runningGirl} alt="" width={96} height={96}/>
-    <strong>{cancelling ? '正在停止生成…' : '正在生成画布…'}</strong>
-    {cancelling ? <p>当前步骤完成后停止，已生成的结果会保留。</p> : <CanvasProjectProgress progress={progress}/>}
+    <span className="wb-running-person" aria-hidden="true" style={{ backgroundImage: `url(${runningGirl})` }}/>
+    <strong>{cancelling ? '正在取消…' : '正在生成画布…'}</strong>
+    {cancelling ? <p>当前步骤结束后取消，已生成的结果会保留。</p> : <CanvasProjectProgress progress={progress}/>}
   </div>
 }

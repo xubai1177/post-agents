@@ -15,6 +15,34 @@ const plan = { title: '生成测试', scenes: Array.from({ length: 3 }, (_, i) =
 const asset = { name: '图片', original: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aKsAAAAASUVORK5CYII=', image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aKsAAAAASUVORK5CYII=', width: 100, height: 100, backgroundRemoved: false }
 const model = async () => ({ plan, model: 'text-model', inputTokens: 12, outputTokens: 3, totalTokens: 15 })
 const picture = async () => ({ asset, model: 'image-model', usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3, images: 1 } })
+test('外部图片和软件生成图片可混用并保留到最终工程', async () => {
+ const root = await mkdtemp(join(tmpdir(), 'canvas-external-image-'))
+ try {
+  const calls = [], snapshots = [], provided = { ...asset, name: '外部图片' }
+  const deps = { storyboard: model, image: async text => { calls.push(text); return picture() }, voice: async () => {}, providedImages: new Map([['0:0', provided]]), save: async (...args) => { const saved = await api.saveCanvasProject(...args); snapshots.push(saved); return saved } }
+  const result = await api.generateCanvasProject(root, '主题', () => {}, deps)
+  assert.deepEqual(calls, ['图片1'])
+  assert.ok(snapshots[0].panels[0].items.some(item => item.kind === 'image' && item.image))
+  assert.deepEqual(snapshots[0].panels[1].pendingStickers, ['图片1'])
+  const saved = await api.loadCanvasProject(root, result.project.id)
+  assert.ok(saved.panels[0].items.some(item => item.kind === 'image' && item.image))
+  assert.ok(saved.panels[1].items.some(item => item.kind === 'image' && item.image))
+  assert.equal(saved.assets.length, 2)
+  assert.equal(saved.panels[0].pendingStickers, undefined)
+  assert.equal(saved.panels[1].pendingStickers, undefined)
+ } finally { await rm(root, { recursive: true, force: true }) }
+})
+test('所有分镜图片均由外部提供时不调用图片服务', async () => {
+ const root = await mkdtemp(join(tmpdir(), 'canvas-all-external-'))
+ try {
+  const deps = { storyboard: model, image: async () => { throw new Error('不应调用图片服务') }, voice: async () => {}, providedImages: new Map([['0:0', asset], ['1:0', asset]]), save: api.saveCanvasProject }
+  const result = await api.generateCanvasProject(root, '主题', () => {}, deps)
+  const saved = await api.loadCanvasProject(root, result.project.id)
+  assert.equal(saved.assets.length, 2)
+  assert.ok(saved.panels.slice(0, 2).every(panel => panel.items.some(item => item.kind === 'image' && item.image)))
+  assert.ok(!result.warnings.some(warning => warning.includes('图片生成失败')))
+ } finally { await rm(root, { recursive: true, force: true }) }
+})
 test('白板生成记录迁移后可独立更新并清理旧文件', async () => {
  const root = await mkdtemp(join(tmpdir(), 'canvas-record-migration-'))
  try {
@@ -134,6 +162,12 @@ test('在指定工程替换画布，保留工程配置并支持恢复', async ()
   const deps = { storyboard: model, image: picture, save: api.saveCanvasProject, voice: async () => {}, workflow: async (_root, record) => { calls++; savedRecord = record; captured = record.generationConfig.analysis; return { ...await model(), warnings: [] } } }
   const result = await api.generateCanvasProject(root, '主题', () => {}, deps, first.voice, undefined, { id: first.id, revision: first.revision })
   const saved = await api.loadCanvasProject(root, first.id)
+  const backups = (await api.listCanvasProjects(root)).filter(project => project.id !== first.id)
+  assert.equal(backups.length, 1)
+  const backup = await api.loadCanvasProject(root, backups[0].id)
+  assert.equal(backup.name, '我的工程 副本')
+  assert.deepEqual(backup.panels, before.panels)
+  assert.deepEqual(backup.assets, before.assets)
   assert.equal(result.project.id, first.id); assert.equal(captured, '仅属于这个工程的策划要求'); assert.equal(saved.panels.length, plan.scenes.length)
   assert.ok(saved.panels.every(panel => !before.panels.some(old => old.id === panel.id))); assert.equal(saved.name, '我的工程'); assert.equal(saved.generationConfig.analysis, captured); assert.ok(saved.panels.every(panel => panel.ratio === 'vertical')); assert.equal(saved.activePanel, 0)
   const timing = (await api.loadGenerationRecord(root, savedRecord.id)).timings
@@ -141,6 +175,38 @@ test('在指定工程替换画布，保留工程配置并支持恢复', async ()
   savedRecord.projectId = null; savedRecord.status = 'interrupted'; await api.saveGenerationRecord(root, savedRecord)
   const restored = await api.generateCanvasProject(root, '', () => {}, deps, undefined, savedRecord.id)
   assert.equal(restored.project.panels.length, saved.panels.length); assert.equal(calls, 1)
+ } finally { await rm(root, { recursive: true, force: true }) }
+})
+test('生成前备份失败时保留原工程', async () => {
+ const root = await mkdtemp(join(tmpdir(), 'canvas-gen-backup-fail-'))
+ try {
+  const first = await api.saveCanvasProject(root, null, null, api.storyboardToCanvas(plan, new Map()).data)
+  const before = await api.loadCanvasProject(root, first.id)
+  const deps = { storyboard: model, image: picture, save: api.saveCanvasProject, voice: async () => {}, workflow: async () => ({ ...await model(), warnings: [] }), duplicate: async () => { throw new Error('磁盘不可用') } }
+  await assert.rejects(api.generateCanvasProject(root, '主题', () => {}, deps, first.voice, undefined, { id: first.id, revision: first.revision }), /无法备份工程/)
+  const current = await api.loadCanvasProject(root, first.id)
+  assert.equal(current.revision, first.revision)
+  assert.deepEqual(current.panels, before.panels)
+ } finally { await rm(root, { recursive: true, force: true }) }
+})
+test('继续生成只填补未完成的图片和配音，保留手工修改', async () => {
+ const root = await mkdtemp(join(tmpdir(), 'canvas-resume-assets-'))
+ try {
+  const voice = { mode: 'local', configId: '', speaker: 'voice', speed: 1 }
+  const data = api.storyboardToCanvas(plan, new Map()).data
+  data.panels[0].name = '手工修改的画布'
+  const original = await api.saveCanvasProject(root, null, null, data)
+  const record = api.newGenerationRecord('主题', voice)
+  record.status = 'stopped'; record.stage = 'canvas'; record.projectId = original.id
+  await api.saveGenerationRecord(root, record)
+  const calls = [], voices = []
+  const deps = { storyboard: model, image: async description => { calls.push(description); return picture() }, save: api.saveCanvasProject, voice: async (_root, _id, _revision, panelId) => { voices.push(panelId) }, voiceStatuses: async () => original.panels.map((panel, index) => ({ panelId: panel.id, state: index === 0 ? 'missing' : 'ready' })), workflow: async () => { throw new Error('不应重新生成分镜') } }
+  const result = await api.generateCanvasProject(root, '', () => {}, deps, undefined, record.id)
+  assert.deepEqual(calls, ['图片0', '图片1'])
+  assert.deepEqual(voices, [original.panels[0].id])
+  assert.equal(result.project.panels[0].name, '手工修改的画布')
+  assert.ok(result.project.panels.slice(0, 2).every(panel => panel.items.some(item => item.image)))
+  assert.equal((await api.loadGenerationRecord(root, record.id)).status, 'complete')
  } finally { await rm(root, { recursive: true, force: true }) }
 })
 test('生成期间工程被修改时不追加、不覆盖，阶段记录仍可恢复', async () => {
@@ -248,7 +314,8 @@ test('故事布局以主图为中心，支持无文字并保留补充图的出�
   assert.equal(pictures.length, 2); assert.ok(pictures[0].w * pictures[0].h > pictures[1].w * pictures[1].h)
   assert.ok(ratio === 'vertical' ? pictures[1].y > pictures[0].y : pictures[1].x > pictures[0].x)
   assert.ok(pictures[1].cueOffset > pictures[0].cueOffset)
-  assert.equal(items.filter(item => item.kind === 'text').length, 2)
+  assert.equal(items.filter(item => item.kind === 'text').length, 1)
+  assert.equal(result.data.panels[0].name, scene.focus)
   assert.equal(result.warnings.filter(message => message.includes('重叠')).length, 0)
  }
 })
@@ -261,7 +328,7 @@ test('单图多列尊重模型选择，不按数量替换布局', () => {
  ] }
  const items = api.storyboardToCanvas({ title: '分镜', scenes: [scene] }, new Map([['0:2', asset]])).data.panels[0].items
  assert.ok(items.some(item => item.kind === 'line'))
- assert.deepEqual(items.filter(item => item.kind === 'text').map(item => item.text), ['对比', '第一', '第二'])
+ assert.deepEqual(items.filter(item => item.kind === 'text').map(item => item.text), ['第一', '第二'])
 })
 
 test('有真实关系和自定义位置时保留原本分栏', () => {
@@ -329,11 +396,12 @@ test('停止时机检查后丢弃模型建议并保留已生成内容', async ()
  } finally { await rm(root, { recursive: true, force: true }) }
 })
 
-test('AI 的标题、元素和字幕字体随生成结果保存，缺省使用内置文楷', () => {
+test('生成画布保留名称但不额外绘制标题，元素和字幕字体随结果保存', () => {
  const modelPlan = { title: '风格', subtitleFont: 'xiaolai', scenes: [{ focus: '标题', titleFont: 'marker', layout: 'list', beats: [{ narration: '讲解重点。', sticker: '', elements: [{ type: 'text', text: '重点', font: 'smiley' }, { type: 'text', text: '说明', font: 'wenkai' }] }] }] }
  const { data } = api.storyboardToCanvas(modelPlan, new Map())
  const text = data.panels[0].items.filter(item => item.kind === 'text')
- assert.equal(text.find(item => item.text === '标题').fontFamily, 'Linggao LXGW Marker Gothic')
+ assert.equal(data.panels[0].name, '标题')
+ assert.equal(text.some(item => item.text === '标题'), false)
  assert.equal(text.find(item => item.text === '重点').fontFamily, 'Linggao Smiley Sans')
  assert.equal(text.find(item => item.text === '说明').fontFamily, 'Linggao LXGW WenKai Screen')
  assert.equal(data.subtitles.fontFamily, 'Linggao Xiaolai')
@@ -362,5 +430,44 @@ test('多次重新生成及图片保存失败时保留工程已有素材', async
   await api.generateCanvasProject(root, '主题', () => {}, failing, project.voice, undefined, { id: project.id, revision: project.revision })
   const reopened = await api.loadCanvasProject(root, project.id)
   assert.deepEqual(reopened.assets.map(value => value.name), project.assets.map(value => value.name))
+ } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('图片异常汇总为安全提示，原始错误和敏感内容不进入生成记录', async () => {
+ const root = await mkdtemp(join(tmpdir(), 'canvas-safe-image-error-'))
+ try {
+  const deps = { storyboard: model, image: async () => { throw Error('secret-token http://private-host') }, save: api.saveCanvasProject, voice: async () => {} }
+  const result = await api.generateCanvasProject(root, '主题', () => {}, deps)
+  assert.ok(result.warnings.some(value => value.includes('图片生成失败 2 次')))
+  assert.ok(result.warnings.every(value => !value.includes('secret-token') && !value.includes('private-host')))
+ } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('关闭图片生成时保留占位与旁白配音，且不请求图片服务', async () => {
+ const root = await mkdtemp(join(tmpdir(), 'canvas-no-images-'))
+ try {
+  const voice = { mode: 'local', configId: '', speaker: 'voice', speed: 1 }, phases = [], spoken = []
+  const deps = { storyboard: model, image: async () => { throw Error('不得请求图片服务') }, save: api.saveCanvasProject, voice: async (_root, _id, _revision, panelId) => spoken.push(panelId), workflow: async () => ({ ...await model(), warnings: [] }) }
+  const result = await api.generateCanvasProject(root, '主题', progress => phases.push(progress), deps, voice, undefined, undefined, undefined, { generateImages: false })
+  const saved = await api.loadCanvasProject(root, result.project.id), records = await api.listGenerationRecords(root)
+  const placeholders = saved.panels.flatMap(panel => panel.items).filter(item => item.pendingDescription)
+  assert.equal(records[0].generateImages, false); assert.equal(placeholders.length, 2); assert.equal(spoken.length, 3)
+  assert.ok(placeholders.every(item => !item.image && item.w > 0 && item.h > 0))
+  assert.ok(saved.panels[0].pendingStickers.includes('图片0'))
+  assert.ok(!result.warnings.some(warning => warning.includes('图片生成失败')))
+  assert.ok(phases.some(progress => progress.phase === 'voice' && progress.images.total === 0))
+  assert.ok(!saved.generationUsage.some(usage => usage.stage === 'image'))
+ } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('失败后继续使用生成记录中的图片选项', async () => {
+ const root = await mkdtemp(join(tmpdir(), 'canvas-no-images-resume-'))
+ try {
+  const voice = { mode: 'local', configId: '', speaker: 'voice', speed: 1 }; let calls = 0, imageCalls = 0
+  const deps = { storyboard: model, image: async () => { imageCalls++; return picture() }, save: api.saveCanvasProject, voice: async () => {}, workflow: async () => { if (++calls === 1) throw Error('分镜服务异常'); return { ...await model(), warnings: [] } } }
+  await assert.rejects(api.generateCanvasProject(root, '主题', () => {}, deps, voice, undefined, undefined, undefined, { generateImages: false }), /分镜服务异常/)
+  const record = (await api.listGenerationRecords(root))[0]; assert.equal(record.generateImages, false)
+  const resumed = await api.generateCanvasProject(root, '', () => {}, deps, undefined, record.id)
+  assert.equal(imageCalls, 0); assert.ok(resumed.project.panels[0].items.some(item => item.pendingDescription))
  } finally { await rm(root, { recursive: true, force: true }) }
 })

@@ -37,28 +37,37 @@ export async function withCanvasProjectLock<T>(root: string, id: string, work: (
   locks.add(key)
   try { return await work() } finally { locks.delete(key) }
 }
-async function transformImages(root: string, id: string, data: CanvasProjectData, mode: 'store' | 'load'): Promise<CanvasProjectData> {
+async function transformImages(root: string, id: string, data: CanvasProjectData, mode: 'store' | 'load', allowedReferences: ReadonlySet<string> = new Set()): Promise<CanvasProjectData> {
   const result = structuredClone(data)
   const dir = await assetDirectory(root, id)
   const cache = new Map<string, string>()
   async function transform(value: string): Promise<string> {
     const cached = cache.get(value); if (cached) return cached
     if (mode === 'store') {
+      if (digestPattern.test(value)) {
+        if (!allowedReferences.has(value)) throw new Error('白板视频：工程图片引用无效。')
+        return value
+      }
       if (!value.startsWith('data:image/png;base64,')) throw new Error('白板视频：工程图片无效。')
       const bytes = Buffer.from(value.slice('data:image/png;base64,'.length), 'base64')
       const hash = createHash('sha256').update(bytes).digest('hex'), path = join(dir, `${hash}.png`)
-      const temp = join(dir, `.${randomUUID()}.tmp`)
       try {
-        await writeFile(temp, bytes, { flag: 'wx', mode: 0o600 })
-        try { await link(temp, path) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
-        const info = await lstat(path)
-        if (!info.isFile() || info.isSymbolicLink() || createHash('sha256').update(await readFile(path)).digest('hex') !== hash) throw new Error('白板视频：工程图片文件无效。')
-      } finally { await rm(temp, { force: true }) }
+        await lstat(path)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        const temp = join(dir, `.${randomUUID()}.tmp`)
+        try { await writeFile(temp, bytes, { flag: 'wx', mode: 0o600 }); try { await link(temp, path) } catch (cause) { if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause } }
+        finally { await rm(temp, { force: true }) }
+      }
+      const info = await lstat(path)
+      if (!info.isFile() || info.isSymbolicLink() || createHash('sha256').update(await readFile(path)).digest('hex') !== hash) throw new Error('白板视频：工程图片文件无效。')
       const reference = `asset:${hash}`; cache.set(value, reference); return reference
     }
     const match = digestPattern.exec(value)
     if (!match) throw new Error('白板视频：工程图片引用无效。')
-    const bytes = await readCanvasAssetFile(root, id, match[1])
+    let bytes: Buffer
+    try { bytes = await readCanvasAssetFile(root, id, match[1]) }
+    catch { cache.set(value, value); return value }
     const image = `data:image/png;base64,${bytes.toString('base64')}`; cache.set(value, image); return image
   }
   for (const panel of result.panels) {
@@ -191,6 +200,20 @@ export async function listCanvasProjects(root: string): Promise<CanvasProjectSum
   const db = openWorkspaceDatabase(root)
   try { return db.prepare('SELECT id, name, updated_at AS updatedAt FROM canvas_projects ORDER BY updated_at DESC, id').all() as CanvasProjectSummary[] } finally { db.close() }
 }
+export async function canvasProjectThumbnail(root: string, id: string): Promise<Buffer | null> {
+  if (!uuid.test(id)) throw new Error('白板视频：工程编号无效。')
+  await initialize(root)
+  const db = openWorkspaceDatabase(root)
+  let row: { payload: string } | undefined
+  try { row = db.prepare('SELECT payload FROM canvas_projects WHERE id = ?').get(id) as typeof row } finally { db.close() }
+  if (!row) return null
+  const data = JSON.parse(row.payload) as CanvasProjectData
+  const panel = data.panels?.[0]
+  const image = panel?.items.find(item => item.kind === 'image' && item.image)?.image ?? panel?.background.image ?? data.assets?.[0]?.image
+  const match = typeof image === 'string' ? digestPattern.exec(image) : null
+  if (!match) return null
+  try { return await readCanvasAssetFile(root, id, match[1]) } catch { return null }
+}
 export async function loadCanvasProject(root: string, id: string): Promise<CanvasProject> {
   if (!uuid.test(id)) throw new Error('白板视频：工程编号无效。')
   await initialize(root)
@@ -261,7 +284,21 @@ export async function saveCanvasProject(root: string, id: string | null, revisio
   if (Buffer.byteLength(JSON.stringify(data)) > 100_000_000) throw new Error('白板视频：工程超过 100 MB，请减少素材后重试。')
   await initialize(root)
   return withCanvasProjectLock(root, projectId, async () => {
-    const stored = await transformImages(root, projectId, data, 'store'), updatedAt = new Date().toISOString(), newRevision = createHash('sha256').update(randomUUID()).digest('hex')
+    const references = new Set<string>()
+    if (id !== null) {
+      const database = openWorkspaceDatabase(root)
+      try {
+        const row = database.prepare('SELECT payload, revision FROM canvas_projects WHERE id = ?').get(id) as { payload: string; revision: string } | undefined
+        if (!row || row.revision !== revision) throw new Error('白板视频：工程已在外部修改，请重新打开后再保存。')
+        const visit = (value: unknown): void => {
+          if (typeof value === 'string' && digestPattern.test(value)) references.add(value)
+          else if (Array.isArray(value)) value.forEach(visit)
+          else if (value && typeof value === 'object') Object.values(value).forEach(visit)
+        }
+        visit(JSON.parse(row.payload))
+      } finally { database.close() }
+    }
+    const stored = await transformImages(root, projectId, data, 'store', references), updatedAt = new Date().toISOString(), newRevision = createHash('sha256').update(randomUUID()).digest('hex')
     const db = openWorkspaceDatabase(root)
     try {
       if (id === null) db.prepare('INSERT INTO canvas_projects(id, name, updated_at, revision, payload) VALUES (?, ?, ?, ?, ?)').run(projectId, data.name, updatedAt, newRevision, JSON.stringify(stored))

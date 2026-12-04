@@ -7,6 +7,13 @@ export class ImageSizeRequestError extends Error {
   constructor() { super('图片服务拒绝了带尺寸的请求，请检查模型、尺寸及服务配置。'); this.name = 'ImageSizeRequestError' }
 }
 
+export class ImageProviderError extends Error {
+  constructor(public readonly reason: 'auth' | 'not-found' | 'limited' | 'service' | 'request' | 'connection' | 'timeout' | 'response') {
+    super(({ auth: '图片服务认证失败，请检查账号和密钥。', 'not-found': '图片模型或接口不存在，请检查图片服务地址和模型。', limited: '图片服务请求受限，请检查额度或稍后重试。', service: '图片服务暂时不可用，请稍后重试。', request: '图片服务拒绝请求，请检查模型配置。', connection: '无法连接图片服务，请检查服务和网络。', timeout: '图片服务请求超时，请稍后重试。', response: '图片服务返回的数据无法读取，请检查服务。' } as const)[reason])
+    this.name = 'ImageProviderError'
+  }
+}
+
 const maxBytes = 15 * 1024 * 1024
 async function download(urlString: string): Promise<Buffer> {
   const url = new URL(urlString)
@@ -30,12 +37,15 @@ export async function requestImageWithUsage(config: { apiUrl: string; model: str
   const base = new URL(config.apiUrl.endsWith('/') ? config.apiUrl : `${config.apiUrl}/`)
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash) throw new Error('图片服务地址无效。')
   const endpoint = new URL('images/generations', base)
-  const response = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${config.apiKey}` }, body: JSON.stringify({ model: config.model, prompt, n: 1, ...(size && { size }) }), signal: AbortSignal.timeout(120000), redirect: 'error' })
+  let response: Response
+  try { response = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${config.apiKey}` }, body: JSON.stringify({ model: config.model, prompt, n: 1, ...(size && { size }) }), signal: AbortSignal.timeout(120000), redirect: 'error' }) } catch (error) { throw new ImageProviderError(error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError') ? 'timeout' : 'connection') }
   if (!response.ok && size && (response.status === 400 || response.status === 422)) throw new ImageSizeRequestError()
-  if (!response.ok || !response.body) throw new Error('图片服务请求失败。')
+  if (!response.ok) throw new ImageProviderError(response.status === 401 || response.status === 403 ? 'auth' : response.status === 404 ? 'not-found' : response.status === 429 ? 'limited' : response.status >= 500 ? 'service' : 'request')
+  if (!response.body) throw new ImageProviderError('response')
   const reader = response.body.getReader(); const chunks: Uint8Array[] = []; let length = 0
   while (true) { const { done, value } = await reader.read(); if (done) break; length += value.length; if (length > maxBytes * 2) { await reader.cancel(); throw new Error('图片响应过大。') }; chunks.push(value) }
-  const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  let parsed: unknown
+  try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { throw new ImageProviderError('response') }
   if (!parsed || typeof parsed !== 'object' || !('data' in parsed) || !Array.isArray(parsed.data) || !parsed.data[0] || typeof parsed.data[0] !== 'object') throw new Error('图片服务响应无效。')
   onUsage?.('usage' in parsed ? parsed.usage : null)
   const entry: Record<string, unknown> = parsed.data[0]

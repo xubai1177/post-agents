@@ -643,6 +643,10 @@ html[data-theme] .topic-page-compact{width:100%;max-width:none}.main:has(.topic-
 .proto-voice-heading{display:flex;align-items:start;justify-content:space-between;gap:16px}.proto-voice-heading h2{margin:0}.proto-voice-heading p{margin:5px 0 10px;color:var(--muted);font-size:12px}.proto-voice-box{padding:14px}.proto-voice-list{border-top:1px solid var(--line)}.proto-voice-row{display:flex;align-items:center;gap:10px;padding:11px 0;border-bottom:1px solid var(--line)}.proto-voice-row>div{display:grid;flex:1;min-width:0;gap:3px}.proto-voice-row strong,.proto-voice-row small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.proto-voice-row small{color:var(--muted)}.proto-voice-icon{display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:8px;background:var(--inset)}.proto-voice-icon svg{width:16px;height:16px}.proto-voice-empty{padding:18px 12px;border:1px dashed var(--line);border-radius:8px}.proto-voice-empty p{margin:4px 0 0;color:var(--muted);font-size:12px}.proto-voice-editor{margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}.proto-voice-editor-heading{display:flex;gap:8px;margin-bottom:14px}.proto-voice-editor-heading small{color:var(--muted)}.proto-voice-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.proto-voice-fields .field{margin:0}.proto-voice-wide{grid-column:1/-1}.proto-voice-actions{display:flex;align-items:center;gap:8px;margin-top:16px}.proto-voice-actions span{flex:1}@media(max-width:600px){.proto-voice-fields{grid-template-columns:1fr}.proto-voice-wide{grid-column:auto}}
 .proto-voice-fields .field{display:flex;flex-direction:column;align-items:stretch;gap:6px;min-width:0;padding:0;border:0}.proto-voice-fields .field input,.proto-voice-fields .field select{width:100%}.proto-voice-heading{align-items:center}
 .proto-platform-image-styles{display:grid;gap:14px;margin-top:22px}.proto-platform-image-style{display:grid;grid-template-columns:96px minmax(0,1fr);gap:14px;border:1px solid var(--border);border-radius:8px;padding:12px}.proto-platform-image-style img{width:96px;height:128px;object-fit:cover;border-radius:5px}.proto-platform-image-style>div{display:grid;gap:8px;min-width:0}
+.feedback.feedback-success { background:#e5f6ee; color:#1f684d; border:1px solid #1f684d; user-select:text; cursor:text; }
+.feedback.feedback-error { background:#ffedf0; color:#9b263b; border:1px solid #9b263b; user-select:text; cursor:text; }
+html[data-theme="dark"] .feedback.feedback-success { background:#1e382e; color:#8de0b7; border-color:#8de0b7; }
+html[data-theme="dark"] .feedback.feedback-error { background:#442331; color:#ffacbc; border-color:#ffacbc; }
 </style>
 <style>
 /* 浏览器原型用半透明表面近似侧栏；系统桌面材质由桌面应用提供。 */
@@ -787,7 +791,7 @@ function persistPrototypeStylePreview(platformName, style){
   }catch{toast('保存预览图失败，请检查浏览器本地缓存。');return false}
 }
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function toast(msg){const t=document.getElementById('toast');t.innerHTML='<div class="feedback">'+esc(msg)+'</div>';clearTimeout(toast.timer);toast.timer=setTimeout(()=>t.innerHTML='',3000)}
+function toast(msg){const t=document.getElementById('toast'),error=/失败|无法|不能|不可用|请先|请检查/.test(msg);t.innerHTML='<div class="feedback '+(error?'feedback-error':'feedback-success')+'" tabindex="0">'+esc(msg)+'</div>';clearTimeout(toast.timer);const close=delay=>{clearTimeout(toast.timer);toast.timer=setTimeout(()=>t.innerHTML='',delay)};t.firstElementChild.onpointerdown=()=>close(10000);close(error?10000:4000)}
 function current(){return state.drafts.find(d=>d.id===selected)}
 function loadDoc(){const d=current();if(!d){editing=saved='';return}if(!d.platforms.includes(platform))platform=d.platforms[0];editing=saved=d.docs[platform]||''}
 function confirmPrototype(title,message,action){
